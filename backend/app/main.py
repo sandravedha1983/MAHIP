@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
-from app.api import health, auth, patients, doctors, appointments, reports, images, cases, orchestrator, agent_logs
+from app.api import health, auth, patients, doctors, appointments, reports, images, cases, orchestrator, agent_logs, admin
 from app.api import rag
 settings = get_settings()
 
@@ -30,6 +30,7 @@ app.include_router(images.router)
 app.include_router(cases.router)
 app.include_router(orchestrator.router)
 app.include_router(agent_logs.router)
+app.include_router(admin.router)
 app.include_router(rag.router)
 
 @app.get("/")

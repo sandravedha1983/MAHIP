@@ -1,4 +1,6 @@
 from functools import lru_cache
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +23,14 @@ class Settings(BaseSettings):
     xray_model_path: str = "../models/checkpoints/xray_model.pt"
     xray_classes_path: str = "../models/checkpoints/classes.json"
     rag_index_path: str = "../data/knowledge/index.json"
+
+    @property
+    def project_root(self) -> Path:
+        return Path(__file__).resolve().parents[2]
+
+    @property
+    def resolved_rag_index_path(self) -> Path:
+        return (self.project_root / self.rag_index_path).resolve() if not Path(self.rag_index_path).is_absolute() else Path(self.rag_index_path)
 
     model_config = SettingsConfigDict(
         env_file=".env",

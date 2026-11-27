@@ -1,0 +1,20 @@
+[
+  {
+    "id": "chest_xray_reference_1",
+    "source": "chest_xray_reference.txt",
+    "chunk": 1,
+    "text": "Chest X-ray research reference\n\nChest radiography is commonly used as an imaging examination of the chest.\n\nRadiology interpretation may describe findings such as lung opacity,\nconsolidation, pleural effusion, pneumothorax, or other abnormalities.\n\nA chest X-ray classification model may assist with research-oriented\nimage classification, but its output should not be treated as a definitive\nclinical diagnosis.\n\nPneumonia can have imaging findings involving lung opacity or consolidation,\nbut imaging findings must be interpreted together with clinical history,\nsymptoms, examination, and other relevant investigations.\n\nAn AI model may produce false positive and false negative predictions.\nProfessional clinical interpretation remains necessary.Chest X-ray research reference\n\nChest radiography is commonly used as an imaging examination of the chest.\n\nRadiology interpretation may describe findings such as lung opacity,\nconsolidation, pleural effusion, pneumothorax, or other abnormalities.\n\nA chest X-ray classification model may assist with research-oriented\nimage classification, but its output should not be treated as a definitive\nclinical diagnosis.\n\nPneumonia can have imaging findings i"
+  },
+  {
+    "id": "chest_xray_reference_2",
+    "source": "chest_xray_reference.txt",
+    "chunk": 2,
+    "text": "chest X-ray classification model may assist with research-oriented\nimage classification, but its output should not be treated as a definitive\nclinical diagnosis.\n\nPneumonia can have imaging findings involving lung opacity or consolidation,\nbut imaging findings must be interpreted together with clinical history,\nsymptoms, examination, and other relevant investigations.\n\nAn AI model may produce false positive and false negative predictions.\nProfessional clinical interpretation remains necessary."
+  },
+  {
+    "id": "README_1",
+    "source": "README.txt",
+    "chunk": 1,
+    "text": "Put approved, non-identifying reference material here.\nFor the student prototype, use public/authoritative documents and keep a source register.\nThen run: python scripts/ingest_knowledge.py"
+  }
+]

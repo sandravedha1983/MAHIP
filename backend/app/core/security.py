@@ -4,9 +4,17 @@ from uuid import UUID
 
 from fastapi import Header, HTTPException
 
-from app.db.supabase import supabase
+from app.db import supabase as supabase_module
 
 logger = logging.getLogger(__name__)
+
+
+def _as_row(value):
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
 
 
 @dataclass(frozen=True)
@@ -24,7 +32,7 @@ def get_current_user(authorization: str | None = Header(default=None)) -> Curren
         raise HTTPException(status_code=401, detail="Authentication is required.")
 
     try:
-        auth_response = supabase.auth.get_user(token)
+        auth_response = supabase_module.supabase.auth.get_user(token)
     except Exception as exc:
         raise HTTPException(status_code=401, detail="Invalid or expired access token.") from exc
 
@@ -35,7 +43,7 @@ def get_current_user(authorization: str | None = Header(default=None)) -> Curren
     try:
         profile_id = UUID(str(user.id))
         result = (
-            supabase.table("profiles")
+            supabase_module.supabase.table("profiles")
             .select("id,role")
             .eq("id", str(profile_id))
             .maybe_single()
@@ -45,10 +53,13 @@ def get_current_user(authorization: str | None = Header(default=None)) -> Curren
         logger.exception("Unable to resolve authenticated profile")
         raise HTTPException(status_code=500, detail="Unable to resolve authenticated profile.") from exc
 
-    if not result.data:
+    profile = _as_row(getattr(result, "data", None))
+    print("AUTH USER ID:", str(profile_id))
+    print("PROFILE:", profile)
+    if not profile:
         raise HTTPException(status_code=403, detail="An active MAHIP profile is required.")
 
-    role = result.data.get("role")
+    role = profile.get("role")
     if role not in {"patient", "doctor", "admin"}:
         raise HTTPException(status_code=403, detail="The profile does not have an allowed role.")
 
@@ -62,13 +73,14 @@ def require_role(user: CurrentUser, *roles: str) -> None:
 
 def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
     try:
-        patient = (
-            supabase.table("patients")
-            .select("id,profile_id")
-            .eq("id", str(patient_id))
-            .maybe_single()
-            .execute()
-            .data
+        patient = _as_row(
+            (
+                supabase_module.supabase.table("patients")
+                .select("id,profile_id")
+                .eq("id", str(patient_id))
+                .maybe_single()
+                .execute()
+            ).data
         )
     except Exception as exc:
         logger.exception("Unable to validate patient access")
@@ -82,17 +94,17 @@ def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
 
     if user.role == "doctor":
         try:
-            doctor = (
-                supabase.table("doctors")
+            doctor_result = (
+                supabase_module.supabase.table("doctors")
                 .select("id")
                 .eq("profile_id", str(user.profile_id))
                 .maybe_single()
                 .execute()
-                .data
             )
+            doctor = _as_row(getattr(doctor_result, "data", None))
             if doctor:
                 appointments = (
-                    supabase.table("appointments")
+                    supabase_module.supabase.table("appointments")
                     .select("id")
                     .eq("patient_id", str(patient_id))
                     .eq("doctor_id", doctor["id"])
@@ -101,7 +113,7 @@ def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
                     .data
                 )
                 cases = (
-                    supabase.table("cases")
+                    supabase_module.supabase.table("cases")
                     .select("id")
                     .eq("patient_id", str(patient_id))
                     .limit(1)

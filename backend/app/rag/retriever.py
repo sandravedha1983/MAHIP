@@ -30,10 +30,16 @@ class KnowledgeRetriever:
 
     def _load(self):
         path = Path(self.settings.rag_index_path)
+        if not path.is_absolute():
+            path = (self.settings.project_root / path).resolve()
 
         if not path.exists():
-            self.documents = []
-            return
+            fallback = self.settings.project_root / "data" / "knowledge" / "index.json"
+            if fallback.exists():
+                path = fallback
+            else:
+                self.documents = []
+                return
 
         try:
             self.documents = json.loads(

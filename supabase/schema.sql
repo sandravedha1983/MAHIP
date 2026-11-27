@@ -48,6 +48,9 @@ create table public.doctors (
     consultation_fee numeric(10,2) check (consultation_fee >= 0),
     bio text,
     is_available boolean not null default true,
+    verification_status text not null default 'pending'
+        check (verification_status in ('pending','approved','rejected')),
+    review_notes text,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
@@ -153,7 +156,10 @@ begin
     new.id,
     coalesce(new.raw_user_meta_data ->> 'full_name', ''),
     new.email,
-    'patient'
+    case
+      when new.raw_user_meta_data ->> 'role' = 'doctor' then 'doctor'
+      else 'patient'
+    end
   );
   return new;
 end;

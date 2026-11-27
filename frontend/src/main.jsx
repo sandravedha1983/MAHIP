@@ -34,7 +34,7 @@ import {
 import './styles.css';
 import { login, signup } from './services/api/auth.js';
 import { createPatient, getMyPatient, getPatient } from './services/api/patients.js';
-import { listDoctors } from './services/api/doctors.js';
+import { createDoctorApplication, getMyDoctorProfile, listDoctors } from './services/api/doctors.js';
 import { createAppointment, getPatientAppointments } from './services/api/appointments.js';
 import { uploadReport, analyzeReport } from './services/api/reports.js';
 import { uploadImage, analyzeImage } from './services/api/images.js';
@@ -60,7 +60,9 @@ const emptyEntries = { reports: [], images: [], cases: [], appointments: [], log
 
 function normalizeRole(role) {
   const value = String(role || '').toLowerCase();
-  return value === 'doctor' || value === 'admin' ? 'doctor' : 'patient';
+  if (value === 'admin') return 'admin';
+  if (value === 'doctor') return 'doctor';
+  return 'patient';
 }
 
 function getStoredSession() {
@@ -155,16 +157,80 @@ function PublicOnlyRoute({ children }) {
 
 function PatientOnlyRoute({ children }) {
   const { session } = useAuth();
-  return normalizeRole(session.role) === 'patient'
+  const role = normalizeRole(session.role);
+  return role === 'patient' || role === 'admin'
     ? children
     : <Navigate to="/dashboard" replace />;
 }
 
 function DoctorOnlyRoute({ children }) {
   const { session } = useAuth();
-  return normalizeRole(session.role) === 'doctor'
+  const role = normalizeRole(session.role);
+  return role === 'doctor' || role === 'admin'
     ? children
     : <Navigate to="/dashboard" replace />;
+}
+
+function AdminOnlyRoute({ children }) {
+  const { session } = useAuth();
+  return normalizeRole(session.role) === 'admin'
+    ? children
+    : <Navigate to="/dashboard" replace />;
+}
+
+function RoleDashboardRoute() {
+  const { session } = useAuth();
+  return normalizeRole(session.role) === 'admin'
+    ? <Navigate to="/admin" replace />
+    : <DashboardPage />;
+}
+
+function AdminPortal() {
+  const { isAuthenticated, session, logout } = useAuth();
+
+  if (!isAuthenticated) return <AdminLoginPage />;
+  if (normalizeRole(session.role) === 'admin') {
+    return (
+      <div className="admin-portal-shell">
+        <header className="admin-portal-header">
+          <div className="brand-block">
+            <div className="brand-mark"><ShieldCheck size={18} /></div>
+            <div>
+              <strong>MAHIP Admin</strong>
+              <small>Platform administration</small>
+            </div>
+          </div>
+          <div className="admin-portal-account">
+            <span>{session.userId || 'Administrator'}</span>
+            <button className="btn btn-ghost" type="button" onClick={logout}>
+              <LogOut size={16} />
+              Logout
+            </button>
+          </div>
+        </header>
+        <main className="admin-portal-content">
+          <AdminPage />
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="auth-shell auth-shell-medical" style={{ backgroundImage: `url(${heroBackground})` }}>
+      <section className="auth-card auth-card-medical admin-login-card" role="alert">
+        <div className="auth-header">
+          <div className="brand-mark"><ShieldCheck size={18} /></div>
+          <div>
+            <h2>Admin access required</h2>
+            <p>This account is not authorized to open the administration portal.</p>
+          </div>
+        </div>
+        <button className="btn btn-primary btn-block" type="button" onClick={logout}>
+          Sign out and use admin login
+        </button>
+      </section>
+    </div>
+  );
 }
 
 function LandingPage() {
@@ -385,6 +451,87 @@ function LoginPage() {
   );
 }
 
+function AdminLoginPage() {
+  const navigate = useNavigate();
+  const { setSession } = useAuth();
+  const [form, setForm] = React.useState({ email: '', password: '' });
+  const [error, setError] = React.useState('');
+  const [submitting, setSubmitting] = React.useState(false);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setError('');
+    setSubmitting(true);
+
+    try {
+      const response = await login(form);
+      if (normalizeRole(response.role) !== 'admin') {
+        setError('This account does not have administrator access.');
+        return;
+      }
+
+      setSession({
+        accessToken: response.access_token || '',
+        refreshToken: response.refresh_token || '',
+        userId: response.user_id || '',
+        role: 'admin',
+        patientId: '',
+      });
+      navigate('/admin', { replace: true });
+    } catch (err) {
+      setError(err.message || 'Unable to sign in to the admin portal.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="auth-shell auth-shell-medical" style={{ backgroundImage: `url(${heroBackground})` }}>
+      <img className="stethoscope-frame" src={stethoscopeFrame} alt="" aria-hidden="true" />
+      <section className="auth-card auth-card-medical admin-login-card">
+        <div className="auth-header">
+          <div className="brand-mark"><ShieldCheck size={18} /></div>
+          <div>
+            <h2>Administrator sign in</h2>
+            <p>Restricted access to MAHIP platform administration.</p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="form-stack">
+          <label>
+            <span>Admin email</span>
+            <input
+              type="email"
+              autoComplete="username"
+              value={form.email}
+              onChange={(event) => setForm({ ...form, email: event.target.value })}
+              required
+            />
+          </label>
+          <label>
+            <span>Password</span>
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={form.password}
+              onChange={(event) => setForm({ ...form, password: event.target.value })}
+              required
+            />
+          </label>
+          {error && <div className="notice error" role="alert">{error}</div>}
+          <button className="btn btn-primary btn-block" type="submit" disabled={submitting}>
+            {submitting ? <><LoaderCircle className="spinner" size={16} /> Verifying admin...</> : 'Sign in to admin'}
+          </button>
+          <div className="auth-footer">
+            <span>Admin accounts only</span>
+            <Link to="/">Back to MAHIP</Link>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 function SignupPage() {
   const navigate = useNavigate();
   const { setSession } = useAuth();
@@ -451,9 +598,9 @@ function SignupPage() {
             <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
               <option value="patient">Patient</option>
               <option value="doctor">Doctor</option>
-              <option value="admin">Admin</option>
             </select>
           </label>
+          <p className="muted">Admin accounts are provisioned by a system administrator.</p>
           <label>
             <span>Password</span>
             <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} minLength={8} required />
@@ -482,30 +629,37 @@ function SignupPage() {
 function AppLayout() {
   const { session, logout } = useAuth();
   const role = normalizeRole(session.role);
-  const navItems = role === 'doctor' ? [
-    { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { to: '/profile', label: 'My Profile', icon: UserCircle2 },
-    { to: '/patients', label: 'Patients', icon: Users },
-    { to: '/appointments', label: 'Appointments', icon: CalendarDays },
-    { to: '/reports', label: 'Reports', icon: FileText },
-    { to: '/images', label: 'X-rays', icon: ImageIcon },
-    { to: '/cases', label: 'Cases', icon: BriefcaseMedical },
-    { to: '/ai-analysis', label: 'AI Analysis', icon: Bot },
-    { to: '/knowledge', label: 'Knowledge', icon: Search },
-    { to: '/agent-activity', label: 'Agent Activity', icon: Activity },
-    { to: '/settings', label: 'Settings', icon: Settings },
-  ] : [
-    { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { to: '/profile', label: 'My Profile', icon: UserCircle2 },
-    { to: '/doctors', label: 'Doctors', icon: Stethoscope },
-    { to: '/appointments', label: 'Appointments', icon: CalendarDays },
-    { to: '/reports', label: 'Reports', icon: FileText },
-    { to: '/images', label: 'X-rays', icon: ImageIcon },
-    { to: '/cases', label: 'My Cases', icon: BriefcaseMedical },
-    { to: '/ai-analysis', label: 'AI Analysis', icon: Bot },
-    { to: '/knowledge', label: 'Knowledge', icon: Search },
-    { to: '/settings', label: 'Settings', icon: Settings },
-  ];
+  const navItems = role === 'doctor'
+    ? [
+        { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { to: '/profile', label: 'My Profile', icon: UserCircle2 },
+        { to: '/patients', label: 'Patients', icon: Users },
+        { to: '/appointments', label: 'Appointments', icon: CalendarDays },
+        { to: '/reports', label: 'Reports', icon: FileText },
+        { to: '/images', label: 'X-rays', icon: ImageIcon },
+        { to: '/cases', label: 'Cases', icon: BriefcaseMedical },
+        { to: '/ai-analysis', label: 'AI Analysis', icon: Bot },
+        { to: '/knowledge', label: 'Knowledge', icon: Search },
+        { to: '/agent-activity', label: 'Agent Activity', icon: Activity },
+        { to: '/settings', label: 'Settings', icon: Settings },
+      ]
+    : role === 'admin'
+      ? [
+          { to: '/admin', label: 'Admin dashboard', icon: ShieldCheck },
+          { to: '/settings', label: 'Settings', icon: Settings },
+        ]
+      : [
+          { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+          { to: '/profile', label: 'My Profile', icon: UserCircle2 },
+          { to: '/doctors', label: 'Doctors', icon: Stethoscope },
+          { to: '/appointments', label: 'Appointments', icon: CalendarDays },
+          { to: '/reports', label: 'Reports', icon: FileText },
+          { to: '/images', label: 'X-rays', icon: ImageIcon },
+          { to: '/cases', label: 'My Cases', icon: BriefcaseMedical },
+          { to: '/ai-analysis', label: 'AI Analysis', icon: Bot },
+          { to: '/knowledge', label: 'Knowledge', icon: Search },
+          { to: '/settings', label: 'Settings', icon: Settings },
+        ];
 
   return (
     <div className="shell">
@@ -541,8 +695,11 @@ function AppLayout() {
 
       <main className="content-panel">
         <Routes>
-          <Route path="/dashboard" element={<DashboardPage />} />
+          <Route path="/dashboard" element={<RoleDashboardRoute />} />
           <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/doctor/apply" element={<DoctorOnlyRoute><DoctorApplicationPage /></DoctorOnlyRoute>} />
+          <Route path="/admin" element={<AdminOnlyRoute><AdminPage /></AdminOnlyRoute>} />
+          <Route path="/patient/create" element={<PatientOnlyRoute><PatientCreationPage /></PatientOnlyRoute>} />
           <Route path="/patients" element={<DoctorOnlyRoute><PatientsPage /></DoctorOnlyRoute>} />
           <Route path="/patients/:id" element={<DoctorOnlyRoute><PatientDetailPage /></DoctorOnlyRoute>} />
           <Route path="/doctors" element={<PatientOnlyRoute><DoctorsPage /></PatientOnlyRoute>} />
@@ -565,6 +722,7 @@ function AppLayout() {
 }
 
 function DashboardPage() {
+  const navigate = useNavigate();
   const { session } = useAuth();
   const { entries } = useEntries();
   const role = normalizeRole(session.role);
@@ -581,7 +739,10 @@ function DashboardPage() {
     setCreatingPatient(true);
     setCreatePatientError('');
     try {
-      const created = await createPatient({ profile_id: session.userId });
+      const created = await createPatient({
+        profile_id: session.userId,
+        full_name: session.userName || '',
+      });
       localStorage.setItem(STORAGE_KEYS.patientId, created.id);
       setPatient(created);
       setPatientRefresh((value) => value + 1);
@@ -770,8 +931,8 @@ function DashboardPage() {
               <strong>Your patient profile has not been created yet.</strong>
               <p>Create your patient record to connect your healthcare information.</p>
               {createPatientError && <div className="notice error">{createPatientError}</div>}
-              <button className="btn btn-primary" type="button" onClick={handleCreatePatient} disabled={creatingPatient || !session.userId}>
-                {creatingPatient ? <><LoaderCircle className="spinner" size={16} /> Creating...</> : 'Create Patient Record'}
+              <button className="btn btn-primary" type="button" onClick={() => navigate('/patient/create')} disabled={!session.userId}>
+                Create Patient Record
               </button>
             </div>
           )}
@@ -849,6 +1010,133 @@ function DashboardPage() {
   );
 }
 
+function PatientCreationPage() {
+  const navigate = useNavigate();
+  const { session, setSession } = useAuth();
+  const [form, setForm] = React.useState({
+    full_name: '',
+    date_of_birth: '',
+    gender: 'prefer_not_to_say',
+    phone_number: '',
+    address: '',
+    blood_group: '',
+    emergency_contact_name: '',
+    emergency_contact_phone: '',
+    known_allergies: '',
+    existing_medical_conditions: '',
+    current_medications: '',
+    medical_history: '',
+  });
+  const [submitting, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState('');
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setSubmitting(true);
+    setError('');
+
+    try {
+      const payload = {
+        profile_id: session.userId,
+        full_name: form.full_name.trim(),
+        date_of_birth: form.date_of_birth || null,
+        gender: form.gender || null,
+        phone_number: form.phone_number.trim() || null,
+        address: form.address.trim() || null,
+        blood_group: form.blood_group.trim() || null,
+        emergency_contact_name: form.emergency_contact_name.trim() || null,
+        emergency_contact_phone: form.emergency_contact_phone.trim() || null,
+        known_allergies: form.known_allergies.trim() || null,
+        existing_medical_conditions: form.existing_medical_conditions.trim() || null,
+        current_medications: form.current_medications.trim() || null,
+        medical_history: form.medical_history.trim() || null,
+      };
+
+      const created = await createPatient(payload);
+      setSession((current) => ({ ...current, patientId: created.id }));
+      localStorage.setItem(STORAGE_KEYS.patientId, created.id);
+      navigate('/dashboard');
+    } catch (err) {
+      setError(err.message || 'Unable to create patient profile.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="page-content">
+      <PageHeader title="Create Patient Record" subtitle="Add your essential patient details to connect your care profile." />
+      <section className="panel detail-panel">
+        <form className="form-stack" onSubmit={handleSubmit}>
+          {error && <div className="notice error">{error}</div>}
+          <div className="two-column-grid">
+            <label>
+              <span>Full Name <strong style={{ color: '#b42318' }}>*</strong></span>
+              <input type="text" value={form.full_name} onChange={(event) => setForm((current) => ({ ...current, full_name: event.target.value }))} required />
+            </label>
+            <label>
+              <span>Date of Birth <strong style={{ color: '#b42318' }}>*</strong></span>
+              <input type="date" value={form.date_of_birth} onChange={(event) => setForm((current) => ({ ...current, date_of_birth: event.target.value }))} required />
+            </label>
+            <label>
+              <span>Gender <strong style={{ color: '#b42318' }}>*</strong></span>
+              <select value={form.gender} onChange={(event) => setForm((current) => ({ ...current, gender: event.target.value }))} required>
+                <option value="male">Male</option>
+                <option value="female">Female</option>
+                <option value="other">Other</option>
+                <option value="prefer_not_to_say">Prefer not to say</option>
+              </select>
+            </label>
+            <label>
+              <span>Phone Number <strong style={{ color: '#b42318' }}>*</strong></span>
+              <input type="tel" value={form.phone_number} onChange={(event) => setForm((current) => ({ ...current, phone_number: event.target.value }))} required />
+            </label>
+            <label style={{ gridColumn: '1 / -1' }}>
+              <span>Address <strong style={{ color: '#b42318' }}>*</strong></span>
+              <textarea rows="3" value={form.address} onChange={(event) => setForm((current) => ({ ...current, address: event.target.value }))} required />
+            </label>
+            <label>
+              <span>Blood Group</span>
+              <input type="text" value={form.blood_group} onChange={(event) => setForm((current) => ({ ...current, blood_group: event.target.value }))} placeholder="A+, O-, etc." />
+            </label>
+            <label>
+              <span>Emergency Contact</span>
+              <input type="text" value={form.emergency_contact_name} onChange={(event) => setForm((current) => ({ ...current, emergency_contact_name: event.target.value }))} />
+            </label>
+            <label>
+              <span>Emergency Contact Phone</span>
+              <input type="tel" value={form.emergency_contact_phone} onChange={(event) => setForm((current) => ({ ...current, emergency_contact_phone: event.target.value }))} />
+            </label>
+            <label>
+              <span>Known Allergies</span>
+              <input type="text" value={form.known_allergies} onChange={(event) => setForm((current) => ({ ...current, known_allergies: event.target.value }))} />
+            </label>
+            <label>
+              <span>Existing Medical Conditions</span>
+              <input type="text" value={form.existing_medical_conditions} onChange={(event) => setForm((current) => ({ ...current, existing_medical_conditions: event.target.value }))} />
+            </label>
+            <label>
+              <span>Current Medications</span>
+              <input type="text" value={form.current_medications} onChange={(event) => setForm((current) => ({ ...current, current_medications: event.target.value }))} />
+            </label>
+            <label style={{ gridColumn: '1 / -1' }}>
+              <span>Medical History</span>
+              <textarea rows="4" value={form.medical_history} onChange={(event) => setForm((current) => ({ ...current, medical_history: event.target.value }))} />
+            </label>
+          </div>
+
+          <div className="panel-head" style={{ marginBottom: 0, justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-secondary" onClick={() => navigate('/dashboard')}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {submitting ? <><LoaderCircle className="spinner" size={16} /> Creating...</> : 'Create Patient Record'}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 function ProfilePage() {
   const { session } = useAuth();
   const role = normalizeRole(session.role);
@@ -861,14 +1149,19 @@ function ProfilePage() {
       try {
         setLoading(true);
         if (role === 'doctor') {
-          const doctors = await listDoctors();
-          const matchedDoctor = (doctors || []).find((item) => (
-            item.profile_id === session.userId ||
-            item.id === session.userId ||
-            item.user_id === session.userId ||
-            item.email === session.userId
-          ));
-          setDoctor(matchedDoctor || null);
+          try {
+            const currentDoctor = await getMyDoctorProfile();
+            setDoctor(currentDoctor || null);
+          } catch {
+            const doctors = await listDoctors();
+            const matchedDoctor = (doctors || []).find((item) => (
+              item.profile_id === session.userId ||
+              item.id === session.userId ||
+              item.user_id === session.userId ||
+              item.email === session.userId
+            ));
+            setDoctor(matchedDoctor || null);
+          }
           setPatient(null);
           return;
         }
@@ -894,7 +1187,7 @@ function ProfilePage() {
       return (
         <div className="page-content">
           <PageHeader title="My Profile" subtitle="Doctor profile and care specialty." />
-          <EmptyState title="Doctor profile not available" description="Your doctor profile record is not currently available from the backend." />
+          <EmptyState title="Doctor profile not available" description="Submit your clinical details to begin the verification process." action={{ label: 'Apply as doctor', to: '/doctor/apply' }} />
         </div>
       );
     }
@@ -906,8 +1199,10 @@ function ProfilePage() {
           <div className="detail-list">
             <div><span>Name</span><strong>{doctor.full_name || doctor.name || 'Not provided'}</strong></div>
             <div><span>Specialty</span><strong>{doctor.specialization || doctor.specialty || 'Not provided'}</strong></div>
+            <div><span>Verification</span><strong>{doctor.verification_status || 'pending'}</strong></div>
             <div><span>Availability</span><strong>{typeof doctor.is_available === 'boolean' ? (doctor.is_available ? 'Available' : 'Unavailable') : 'Not provided'}</strong></div>
             <div><span>Bio</span><strong>{doctor.bio || 'No biography provided.'}</strong></div>
+            {doctor.review_notes ? <div><span>Admin notes</span><strong>{doctor.review_notes}</strong></div> : null}
           </div>
         </section>
       </div>
@@ -918,7 +1213,7 @@ function ProfilePage() {
     return (
       <div className="page-content">
         <PageHeader title="My Profile" subtitle="Personal information and care history." />
-        <EmptyState title="Your patient profile has not been created yet." description="Create your patient record to connect your healthcare information." action={{ label: 'Create Patient Record', to: '/patients' }} />
+        <EmptyState title="Your patient profile has not been created yet." description="Create your patient record to connect your healthcare information." action={{ label: 'Create Patient Record', to: '/patient/create' }} />
       </div>
     );
   }
@@ -937,6 +1232,86 @@ function ProfilePage() {
           <div><span>Emergency contact</span><strong>{patient.emergency_contact_name || 'Not provided'}</strong></div>
           <div><span>Contact phone</span><strong>{patient.emergency_contact_phone || 'Not provided'}</strong></div>
         </div>
+      </section>
+    </div>
+  );
+}
+
+function DoctorApplicationPage() {
+  const navigate = useNavigate();
+  const [form, setForm] = React.useState({
+    specialization: '',
+    qualification: '',
+    experience_years: '',
+    license_number: '',
+    consultation_fee: '',
+    bio: '',
+  });
+  const [submitting, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState('');
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setSubmitting(true);
+    setError('');
+
+    try {
+      await createDoctorApplication({
+        specialization: form.specialization.trim(),
+        qualification: form.qualification.trim() || null,
+        experience_years: form.experience_years === '' ? null : Number(form.experience_years),
+        license_number: form.license_number.trim() || null,
+        consultation_fee: form.consultation_fee === '' ? null : Number(form.consultation_fee),
+        bio: form.bio.trim() || null,
+      });
+      navigate('/profile');
+    } catch (err) {
+      setError(err.message || 'Unable to submit your doctor profile.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="page-content">
+      <PageHeader title="Doctor verification" subtitle="Submit your professional information for MAHIP review." />
+      <section className="panel detail-panel">
+        <form className="form-stack" onSubmit={handleSubmit}>
+          {error && <div className="notice error">{error}</div>}
+          <div className="two-column-grid">
+            <label>
+              <span>Specialization <strong style={{ color: '#b42318' }}>*</strong></span>
+              <input type="text" value={form.specialization} onChange={(event) => setForm((current) => ({ ...current, specialization: event.target.value }))} required />
+            </label>
+            <label>
+              <span>Qualification</span>
+              <input type="text" value={form.qualification} onChange={(event) => setForm((current) => ({ ...current, qualification: event.target.value }))} />
+            </label>
+            <label>
+              <span>Experience (years)</span>
+              <input type="number" min="0" value={form.experience_years} onChange={(event) => setForm((current) => ({ ...current, experience_years: event.target.value }))} />
+            </label>
+            <label>
+              <span>License Number</span>
+              <input type="text" value={form.license_number} onChange={(event) => setForm((current) => ({ ...current, license_number: event.target.value }))} />
+            </label>
+            <label>
+              <span>Consultation Fee</span>
+              <input type="number" min="0" step="0.01" value={form.consultation_fee} onChange={(event) => setForm((current) => ({ ...current, consultation_fee: event.target.value }))} />
+            </label>
+            <label style={{ gridColumn: '1 / -1' }}>
+              <span>Professional Bio</span>
+              <textarea rows="5" value={form.bio} onChange={(event) => setForm((current) => ({ ...current, bio: event.target.value }))} />
+            </label>
+          </div>
+
+          <div className="panel-head" style={{ marginBottom: 0, justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-secondary" onClick={() => navigate('/profile')}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {submitting ? <><LoaderCircle className="spinner" size={16} /> Submitting...</> : 'Submit for Review'}
+            </button>
+          </div>
+        </form>
       </section>
     </div>
   );
@@ -1756,6 +2131,121 @@ function AgentActivityPage() {
   );
 }
 
+function AdminPage() {
+  const { session } = useAuth();
+  const [stats, setStats] = React.useState({ patients: 0, doctors: 0, pending_doctors: 0, approved_doctors: 0, rejected_doctors: 0 });
+  const [applications, setApplications] = React.useState([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState('');
+
+  async function loadAdminData() {
+    try {
+      setLoading(true);
+      setError('');
+      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/admin/dashboard`, {
+        headers: { Authorization: `Bearer ${session.accessToken}` },
+        credentials: 'include',
+      });
+      const dashboardPayload = await response.json();
+      if (!response.ok) throw new Error(dashboardPayload.detail || 'Unable to load the admin dashboard.');
+      setStats(dashboardPayload.stats || { patients: 0, doctors: 0, pending_doctors: 0, approved_doctors: 0, rejected_doctors: 0 });
+
+      const doctorListResponse = await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/admin/doctors`, {
+        headers: { Authorization: `Bearer ${session.accessToken}` },
+        credentials: 'include',
+      });
+      const doctorListPayload = await doctorListResponse.json();
+      if (!doctorListResponse.ok) throw new Error(doctorListPayload.detail || 'Unable to load doctor applications.');
+      setApplications(Array.isArray(doctorListPayload) ? doctorListPayload : []);
+    } catch (err) {
+      setError(err.message || 'Unable to load the admin dashboard.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  React.useEffect(() => {
+    if (session.accessToken) loadAdminData();
+  }, [session.accessToken]);
+
+  async function updateStatus(doctorId, decision) {
+    try {
+      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/admin/doctors/${doctorId}/review`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.accessToken}`,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ decision, notes: `${decision} via admin dashboard.` }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || 'Unable to update doctor verification.');
+      setApplications((current) => current.map((item) => item.id === doctorId ? { ...item, verification_status: decision, is_available: decision === 'approved' } : item));
+      setStats((current) => ({ ...current, pending_doctors: Math.max(0, current.pending_doctors - 1), approved_doctors: current.approved_doctors + (decision === 'approved' ? 1 : 0), rejected_doctors: current.rejected_doctors + (decision === 'rejected' ? 1 : 0) }));
+    } catch (err) {
+      setError(err.message || 'Unable to update doctor verification.');
+    }
+  }
+
+  if (loading) return <PageLoader title="Admin dashboard" />;
+
+  return (
+    <div className="page-content">
+      <PageHeader title="Admin dashboard" subtitle="Review platform activity and doctor verification status." />
+      {error && <div className="notice error">{error}</div>}
+      <div className="stats-grid">
+        <div className="stat-card navy"><span>Total patients</span><strong>{stats.patients}</strong></div>
+        <div className="stat-card navy"><span>Total doctors</span><strong>{stats.doctors}</strong></div>
+        <div className="stat-card teal"><span>Pending</span><strong>{stats.pending_doctors}</strong></div>
+        <div className="stat-card green"><span>Approved</span><strong>{stats.approved_doctors}</strong></div>
+        <div className="stat-card orange"><span>Rejected</span><strong>{stats.rejected_doctors}</strong></div>
+      </div>
+
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <h3>Doctor verification queue</h3>
+            <p className="muted-text">Review professional details and approve or reject pending applications.</p>
+          </div>
+          <button type="button" className="btn btn-ghost" onClick={loadAdminData} disabled={loading}>
+            Refresh
+          </button>
+        </div>
+        {applications.length ? (
+          <div className="list-stack">
+            {applications.map((application) => (
+              <div className="list-row admin-doctor-row" key={application.id}>
+                <div>
+                  <strong>{application.full_name || 'Doctor'}</strong>
+                  <small>{application.email} · {application.specialization || 'Specialization pending'}</small>
+                  <div className="admin-doctor-details">
+                    <span>Qualification: {application.qualification || 'Not provided'}</span>
+                    <span>Experience: {application.experience_years ?? 'Not provided'} years</span>
+                    <span>License: {application.license_number || 'Not provided'}</span>
+                    <span>Consultation fee: {application.consultation_fee ?? 'Not provided'}</span>
+                    <span>Availability: {application.is_available ? 'Available' : 'Unavailable'}</span>
+                    <span>Status: {application.verification_status || 'pending'}</span>
+                  </div>
+                  {application.bio && <p className="admin-doctor-bio">{application.bio}</p>}
+                </div>
+                {application.verification_status === 'pending' && (
+                  <div className="inline-actions">
+                    <button type="button" className="btn btn-secondary" onClick={() => updateStatus(application.id, 'approved')}>Approve</button>
+                    <button type="button" className="btn btn-ghost" onClick={() => updateStatus(application.id, 'rejected')}>Reject</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <EmptyState title="No doctor applications" description="Doctor verification requests will appear here when available." />
+        )}
+      </section>
+    </div>
+  );
+}
+
 function SettingsPage() {
   const { session } = useAuth();
   return (
@@ -1817,9 +2307,10 @@ function App() {
       <EntriesProvider>
         <BrowserRouter>
           <Routes>
-            <Route path="/" element={<LandingPage />} />
-            <Route path="/login" element={<PublicOnlyRoute><LoginPage /></PublicOnlyRoute>} />
-            <Route path="/signup" element={<PublicOnlyRoute><SignupPage /></PublicOnlyRoute>} />
+              <Route path="/" element={<LandingPage />} />
+              <Route path="/admin/*" element={<AdminPortal />} />
+              <Route path="/login" element={<PublicOnlyRoute><LoginPage /></PublicOnlyRoute>} />
+              <Route path="/signup" element={<PublicOnlyRoute><SignupPage /></PublicOnlyRoute>} />
             <Route path="/*" element={<ProtectedRoute><AppLayout /></ProtectedRoute>} />
           </Routes>
         </BrowserRouter>

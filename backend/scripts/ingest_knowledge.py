@@ -18,8 +18,10 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# The script lives under backend/scripts, so the project root is one level above backend.
+PROJECT_ROOT = ROOT.parent
 
-SRC = ROOT / "data" / "knowledge"
+SRC = PROJECT_ROOT / "data" / "knowledge"
 OUT = SRC / "index.json"
 
 CHUNK_SIZE = 1200

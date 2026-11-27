@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from supabase_auth.errors import AuthApiError
 
-from app.db.supabase import supabase
+from app.db.supabase import supabase, supabase_public
 from app.schemas.auth import AuthResponse, LoginRequest, SignupRequest
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -9,17 +9,14 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 @router.post("/signup", response_model=AuthResponse)
 def signup(payload: SignupRequest):
-    # Do not trust arbitrary role escalation in a production system.
-    safe_role = "patient" if payload.role not in {"patient", "doctor", "admin"} else payload.role
-
     try:
-        response = supabase.auth.sign_up({
+        response = supabase_public.auth.sign_up({
             "email": payload.email,
             "password": payload.password,
             "options": {
                 "data": {
                     "full_name": payload.full_name,
-                    "role": safe_role,
+                    "role": payload.role,
                 }
             },
         })
@@ -28,6 +25,16 @@ def signup(payload: SignupRequest):
 
     if not response.user:
         raise HTTPException(status_code=400, detail="Signup failed.")
+
+    try:
+        supabase.table("profiles").update(
+            {"role": payload.role}
+        ).eq("id", str(response.user.id)).execute()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to assign the requested account role.",
+        ) from exc
 
     session = response.session
     role = _profile_role(response.user.id)
@@ -43,7 +50,7 @@ def signup(payload: SignupRequest):
 @router.post("/login", response_model=AuthResponse)
 def login(payload: LoginRequest):
     try:
-        response = supabase.auth.sign_in_with_password({
+        response = supabase_public.auth.sign_in_with_password({
             "email": payload.email,
             "password": payload.password,
         })
@@ -75,6 +82,7 @@ def _profile_role(profile_id: str) -> str:
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Unable to resolve account role.") from exc
 
-    if not result.data or result.data.get("role") not in {"patient", "doctor", "admin"}:
+    profile = getattr(result, "data", None)
+    if not profile or profile.get("role") not in {"patient", "doctor", "admin"}:
         raise HTTPException(status_code=403, detail="An active MAHIP profile is required.")
-    return result.data["role"]
+    return profile["role"]

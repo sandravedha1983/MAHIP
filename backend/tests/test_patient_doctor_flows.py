@@ -20,6 +20,12 @@ class FakeSupabase:
     def __init__(self):
         self.patients = []
         self.appointments = []
+        self.profiles = [{
+            "id": str(OTHER_PROFILE_ID),
+            "role": "doctor",
+            "full_name": "Vicky",
+            "email": "doctor@example.com",
+        }]
         self.doctors = [{
             "id": DOCTOR_ID,
             "profile_id": str(OTHER_PROFILE_ID),
@@ -29,6 +35,7 @@ class FakeSupabase:
             "consultation_fee": 500,
             "bio": "Primary care physician",
             "is_available": True,
+            "verification_status": "approved",
             "profiles": {"full_name": "Vicky", "email": "doctor@example.com"},
         }]
 
@@ -43,6 +50,8 @@ class FakeQuery:
         self.filters = {}
         self.insert_row = None
         self.upsert_row = None
+        self.update_row = None
+        self.single_result = False
 
     def select(self, fields):
         return self
@@ -55,6 +64,7 @@ class FakeQuery:
         return self
 
     def maybe_single(self):
+        self.single_result = True
         return self
 
     def single(self):
@@ -74,6 +84,10 @@ class FakeQuery:
         self.insert_row = row
         return self
 
+    def update(self, row):
+        self.update_row = row
+        return self
+
     def execute(self):
         if self.table_name == "patients":
             if self.upsert_row:
@@ -88,8 +102,22 @@ class FakeQuery:
             rows = [row for row in self.database.patients if all(str(row.get(k)) == v for k, v in self.filters.items())]
             return FakeResult(rows)
 
+        if self.table_name == "profiles":
+            rows = [row for row in self.database.profiles if all(str(row.get(k)) == v for k, v in self.filters.items())]
+            return FakeResult(rows)
+
         if self.table_name == "doctors":
             rows = [row for row in self.database.doctors if all(str(row.get(k)) == v for k, v in self.filters.items())]
+            if self.insert_row:
+                row = {"id": "doctor-new", **self.insert_row}
+                self.database.doctors.append(row)
+                return FakeResult([row])
+            if self.update_row:
+                for row in rows:
+                    row.update(self.update_row)
+                return FakeResult(rows)
+            if self.single_result and not rows:
+                return None
             return FakeResult(rows)
 
         if self.table_name == "appointments":
@@ -123,6 +151,40 @@ def api(monkeypatch):
     fastapi_app.dependency_overrides[get_current_user] = lambda: CurrentUser(PATIENT_PROFILE_ID, "patient")
     with TestClient(app) as test_client:
         yield test_client, database
+    fastapi_app.dependency_overrides.clear()
+
+
+def test_get_doctor_profile_returns_current_doctor_record(api):
+    client, _ = api
+    fastapi_app.dependency_overrides[get_current_user] = lambda: CurrentUser(OTHER_PROFILE_ID, "doctor")
+
+    response = client.get("/doctors/me")
+
+    assert response.status_code == 200
+    assert response.json()["profile_id"] == str(OTHER_PROFILE_ID)
+    assert response.json()["specialization"] == "General Medicine"
+    fastapi_app.dependency_overrides.clear()
+
+
+def test_doctor_application_creates_record_when_none_exists(api):
+    client, database = api
+    fastapi_app.dependency_overrides[get_current_user] = lambda: CurrentUser(OTHER_PROFILE_ID, "doctor")
+    database.doctors.clear()
+
+    response = client.post("/doctors", json={
+        "specialization": "Gynacologist",
+        "qualification": "MBbs,phd",
+        "experience_years": 6,
+        "license_number": "AEYO 9876896",
+        "consultation_fee": 1000,
+        "bio": "Professional application bio",
+    })
+
+    assert response.status_code == 200
+    assert response.json()["profile_id"] == str(OTHER_PROFILE_ID)
+    assert response.json()["verification_status"] == "pending"
+    assert response.json()["is_available"] is False
+    assert len(database.doctors) == 1
     fastapi_app.dependency_overrides.clear()
 
 
@@ -181,6 +243,18 @@ def test_patient_lookup_rejects_other_patient(api, monkeypatch):
     response = client.get(f"/patients/{PATIENT_ID}")
 
     assert response.status_code == 403
+
+
+def test_doctor_without_doctor_record_is_denied_without_server_error(api):
+    client, database = api
+    database.doctors.clear()
+    database.patients.append({"id": PATIENT_ID, "profile_id": str(OTHER_PROFILE_ID)})
+    fastapi_app.dependency_overrides[get_current_user] = lambda: CurrentUser(PATIENT_PROFILE_ID, "doctor")
+
+    response = client.get(f"/patients/{PATIENT_ID}")
+
+    assert response.status_code == 403
+    fastapi_app.dependency_overrides.clear()
 
 
 def test_appointment_uses_existing_doctor_uuid(api):

@@ -7,3 +7,18 @@ export function listDoctors(specialization) {
     requireAuth: true,
   });
 }
+
+export function getMyDoctorProfile() {
+  return apiRequest('/doctors/me', {
+    method: 'GET',
+    requireAuth: true,
+  });
+}
+
+export function createDoctorApplication(payload) {
+  return apiRequest('/doctors', {
+    method: 'POST',
+    body: payload,
+    requireAuth: true,
+  });
+}

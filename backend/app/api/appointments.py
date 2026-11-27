@@ -10,20 +10,28 @@ router = APIRouter(prefix="/appointments", tags=["Appointments"])
 logger = logging.getLogger(__name__)
 
 
+def _first_record(value):
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
 @router.post("")
 def create_appointment(payload: AppointmentCreate, user: CurrentUser = Depends(get_current_user)):
     require_role(user, "patient")
     require_patient_access(user, payload.patient_id)
 
     try:
-        doctor = (
+        doctor_result = (
             supabase.table("doctors")
             .select("id,profile_id,is_available")
             .eq("id", str(payload.doctor_id))
             .maybe_single()
             .execute()
-            .data
         )
+        doctor = _first_record(getattr(doctor_result, "data", None))
     except Exception as exc:
         logger.exception("Unable to validate appointment doctor")
         raise HTTPException(status_code=500, detail="Unable to validate the selected doctor.") from exc
