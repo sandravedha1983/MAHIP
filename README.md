@@ -97,7 +97,8 @@ npm install
 npm run dev
 ```
 
-Set `VITE_API_URL=http://127.0.0.1:8000` in `frontend/.env`.
+Set `VITE_API_BASE_URL=http://127.0.0.1:8000` in `frontend/.env` for local development.
+For deployment, set it to the public URL of the deployed backend before building the frontend.
 
 ## 4. RAG
 

@@ -1,11 +1,6 @@
 from pathlib import Path
 import json
 
-import torch
-from torch import nn
-from torchvision import models, transforms
-from PIL import Image
-
 from app.core.config import get_settings
 
 
@@ -16,10 +11,24 @@ class XRayModel:
         self.model_path = Path(settings.xray_model_path)
         self.classes_path = Path(settings.xray_classes_path)
 
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        # Keep the API lightweight at startup. PyTorch is loaded only when an
+        # image-analysis request actually needs the X-ray model.
+        self.device = None
         self.model = None
         self.classes = []
+        self.transform = None
+        self._torch = None
 
+    def _load(self):
+        if self.model is not None:
+            return
+
+        import torch
+        from torch import nn
+        from torchvision import models, transforms
+
+        self._torch = torch
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.transform = transforms.Compose([
             transforms.Resize((224, 224)),
             transforms.ToTensor(),
@@ -28,10 +37,6 @@ class XRayModel:
                 [0.229, 0.224, 0.225],
             ),
         ])
-
-    def _load(self):
-        if self.model is not None:
-            return
 
         if not self.model_path.exists():
             raise FileNotFoundError(
@@ -72,6 +77,9 @@ class XRayModel:
 
     def predict(self, local_path: str) -> dict:
         self._load()
+
+        from PIL import Image
+        torch = self._torch
 
         image = Image.open(local_path).convert("RGB")
         tensor = self.transform(image).unsqueeze(0).to(self.device)

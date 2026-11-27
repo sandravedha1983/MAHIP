@@ -1,4 +1,7 @@
 backend/venv/
+backend/.pytest_cache/
+.venv/
+.venv-*/
 backend/.env
 frontend/.env
 __pycache__/
@@ -7,3 +10,4 @@ __pycache__/
 *.pth
 node_modules/
 frontend/dist/
+backend/datasets/
