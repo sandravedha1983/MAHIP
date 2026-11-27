@@ -41,9 +41,11 @@ def root():
 
 # Wrapping the complete ASGI app ensures CORS headers are also applied to
 # unhandled server-error responses, not only successful and validation routes.
-app = CORSMiddleware(
-    app=app,
-    allow_origins=FRONTEND_ORIGINS,
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://mahip-frontend.vercel.app"
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
