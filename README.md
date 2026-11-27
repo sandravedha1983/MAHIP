@@ -104,7 +104,7 @@ Set `VITE_API_URL=http://127.0.0.1:8000` in `frontend/.env`.
 Put approved, non-identifying medical reference documents in:
 
 ```text
-data/knowledge/
+backend/data/knowledge/
 ```
 
 Then run:
@@ -120,7 +120,7 @@ The prototype retriever uses TF-IDF + cosine similarity so it can run locally wi
 The training script uses an ImageFolder-compatible layout:
 
 ```text
-datasets/chest_xray/
+backend/datasets/chest_xray/
     train/
         class_a/
         class_b/
@@ -138,7 +138,7 @@ Run:
 python scripts/train_xray.py
 ```
 
-The trained checkpoint is saved under `models/checkpoints/`.
+The trained checkpoint is saved under `backend/models/checkpoints/`.
 
 Do not claim clinical diagnostic performance from a small student dataset. Report sensitivity, specificity, precision, recall, F1 and ROC-AUC where appropriate and clearly describe the dataset and split.
 

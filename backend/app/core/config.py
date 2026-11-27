@@ -20,9 +20,9 @@ class Settings(BaseSettings):
     reports_bucket: str = "medical-reports"
     images_bucket: str = "medical-images"
 
-    xray_model_path: str = "../models/checkpoints/xray_model.pt"
-    xray_classes_path: str = "../models/checkpoints/classes.json"
-    rag_index_path: str = "../data/knowledge/index.json"
+    xray_model_path: str = "models/checkpoints/xray_model.pt"
+    xray_classes_path: str = "models/checkpoints/classes.json"
+    rag_index_path: str = "data/knowledge/index.json"
 
     @property
     def project_root(self) -> Path:
