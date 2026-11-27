@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
-from app.api import health, auth, patients, doctors, appointments, reports, images, cases, orchestrator, agent_logs, admin
+from app.api import health, auth, patients, doctors, appointments, reports, images, cases, orchestrator, agent_logs, admin, doctor_patients
 from app.api import rag
 settings = get_settings()
 
@@ -17,6 +17,10 @@ app = FastAPI(
     description="Multi-Agent Healthcare Intelligence Platform backend.",
 )
 
+# Compatibility for callers that previously imported a module-level ASGI
+# wrapper and accessed its application as ``app.app``.
+app.app = app
+
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(patients.router)
@@ -29,6 +33,7 @@ app.include_router(orchestrator.router)
 app.include_router(agent_logs.router)
 app.include_router(admin.router)
 app.include_router(rag.router)
+app.include_router(doctor_patients.router)
 
 @app.get("/")
 def root():
@@ -43,9 +48,7 @@ def root():
 # unhandled server-error responses, not only successful and validation routes.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://mahip-frontend.vercel.app"
-    ],
+    allow_origins=FRONTEND_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

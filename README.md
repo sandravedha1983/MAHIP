@@ -41,6 +41,15 @@ FastAPI
 ## 1. Supabase
 Run `supabase/schema.sql` in the Supabase SQL Editor.
 
+For doctor-managed walk-in patients and consultation history, run the additive
+migration `supabase/migrations/20261128_doctor_managed_patients.sql` after the
+base schema. It preserves existing patient records and adds explicit
+doctor-patient relationships plus independent clinical consultations.
+Doctors can create walk-in records through `POST /doctor-patients` or link an
+existing registered record through `POST /doctor-patients/link`; both require
+an approved doctor profile and are enforced again on every history/consultation
+request.
+
 Create private Storage buckets:
 - `medical-reports`
 - `medical-images`
@@ -106,6 +115,34 @@ Set `VITE_API_BASE_URL=http://127.0.0.1:8000` in `frontend/.env` for local devel
 For deployment, set it to the public URL of the deployed backend before building the frontend.
 On Vercel, configure `VITE_API_BASE_URL=https://mahip.onrender.com` and redeploy
 after changing it because Vite embeds environment variables during the build.
+
+### Google sign-in configuration
+
+Set these Vercel environment variables (never set the Google client secret in
+the frontend):
+
+```env
+VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_KEY
+VITE_API_BASE_URL=https://mahip.onrender.com
+```
+
+In Google Cloud Console, create a Web OAuth client and add the production
+origin `https://mahip-frontend.vercel.app` plus the local development origin
+`http://localhost:5173` as authorized JavaScript origins. Add the Supabase
+OAuth callback URL shown in Supabase Authentication → URL Configuration as an
+authorized redirect URI. In Supabase Authentication → Providers → Google,
+enable Google and enter the Google client ID and client secret. Add these
+application redirect URLs in Supabase:
+
+```text
+https://mahip-frontend.vercel.app/auth/callback
+http://localhost:5173/auth/callback
+```
+
+The callback restores the Supabase session and calls the backend OAuth
+completion endpoint. Existing roles are preserved; new public accounts can
+only become patient or pending doctor accounts, never admin accounts.
 
 ## 4. RAG
 

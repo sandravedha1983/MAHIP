@@ -1,4 +1,15 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'https://mahip.onrender.comit ').replace(/\/$/, '');
+const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL || 'https://mahip.onrender.com';
+const API_BASE_URL = configuredBaseUrl.trim().replace(/\/$/, '');
+
+export class ApiError extends Error {
+  constructor(message, { status, payload, url } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.payload = payload;
+    this.url = url;
+  }
+}
 
 function getAuthToken() {
   return localStorage.getItem('mahip_access_token');
@@ -25,7 +36,9 @@ export function apiRequest(path, options = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-  return fetch(`${API_BASE_URL}${path}`, {
+  const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+
+  return fetch(url, {
     method,
     headers: requestHeaders,
     body: finalBody,
@@ -48,17 +61,19 @@ export function apiRequest(path, options = {}) {
         localStorage.removeItem('mahip_refresh_token');
       }
       const detail = payload?.detail || payload?.message || 'Request failed.';
-      const message = Array.isArray(detail) ? detail.map((item) => item.msg || item).join(', ') : detail;
-      throw new Error(message);
+      const message = Array.isArray(detail)
+        ? detail.map((item) => item.msg || item).join(', ')
+        : (typeof detail === 'object' ? detail.message || 'Request failed.' : detail);
+      throw new ApiError(message, { status: response.status, payload, url });
     }
 
     return payload;
   }).catch((error) => {
     if (error.name === 'AbortError') {
-      throw new Error('The MAHIP API request timed out. Please try again.');
+      throw new ApiError('The MAHIP API request timed out. Please try again.', { url });
     }
     if (error instanceof TypeError) {
-      throw new Error(`Could not reach the MAHIP API at ${API_BASE_URL}. Check that the backend is running and allows this frontend origin.`);
+      throw new ApiError(`Could not reach the MAHIP API at ${API_BASE_URL}. Check that the backend is running and allows this frontend origin.`, { url });
     }
     throw error;
   }).finally(() => clearTimeout(timeout));

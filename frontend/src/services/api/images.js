@@ -1,9 +1,10 @@
 import { apiRequest } from './client.js';
 
-export function uploadImage({ patientId, file }) {
+export function uploadImage({ patientId, consultationId, file }) {
   const formData = new FormData();
   formData.append('patient_id', patientId);
   formData.append('file', file);
+  if (consultationId) formData.append('consultation_id', consultationId);
 
   return apiRequest('/images/upload', {
     method: 'POST',

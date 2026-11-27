@@ -32,7 +32,7 @@ import {
   Users,
 } from 'lucide-react';
 import './styles.css';
-import { login, signup } from './services/api/auth.js';
+import { completeGoogleSession, login, signInWithGoogle, signOutGoogle, signup } from './services/api/auth.js';
 import { createPatient, getMyPatient, getPatient } from './services/api/patients.js';
 import { createDoctorApplication, getMyDoctorProfile, listDoctors } from './services/api/doctors.js';
 import { createAppointment, getPatientAppointments } from './services/api/appointments.js';
@@ -42,6 +42,8 @@ import { createCase, getCase } from './services/api/cases.js';
 import { searchKnowledge } from './services/api/rag.js';
 import { analyzeOrchestrator } from './services/api/orchestrator.js';
 import { getAgentLogs } from './services/api/agentLogs.js';
+import { createConsultation, createWalkInPatient, getPatientHistory, listDoctorPatients } from './services/api/doctorPatients.js';
+import { supabase } from './services/supabase.js';
 import { apiRequest } from './services/api/client.js';
 
 import heroBackground from './assets/ChatGPT Image Sep 30, 2026, 05_57_23 PM.png';
@@ -93,6 +95,19 @@ function AuthProvider({ children }) {
   const [session, setSession] = React.useState(getStoredSession);
 
   React.useEffect(() => {
+    if (!supabase) return undefined;
+    const { data } = supabase.auth.onAuthStateChange((_event, authSession) => {
+      if (!authSession) return;
+      setSession((current) => ({
+        ...current,
+        accessToken: authSession.access_token,
+        refreshToken: authSession.refresh_token || current.refreshToken,
+      }));
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  React.useEffect(() => {
     if (session.accessToken) {
       localStorage.setItem(STORAGE_KEYS.accessToken, session.accessToken);
       localStorage.setItem(STORAGE_KEYS.refreshToken, session.refreshToken || '');
@@ -112,7 +127,7 @@ function AuthProvider({ children }) {
     session,
     setSession,
     isAuthenticated: Boolean(session.accessToken),
-    logout: () => setSession({ accessToken: '', refreshToken: '', userId: '', role: 'patient', patientId: '' }),
+    logout: () => { signOutGoogle().catch(() => {}); setSession({ accessToken: '', refreshToken: '', userId: '', role: 'patient', patientId: '' }); },
   }), [session]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -390,6 +405,13 @@ function LoginPage() {
   const [form, setForm] = React.useState({ email: '', password: '' });
   const [error, setError] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
+  const [googleLoading, setGoogleLoading] = React.useState(false);
+  const [googleRole, setGoogleRole] = React.useState('patient');
+
+  async function handleGoogle() {
+    setGoogleLoading(true); setError('');
+    try { await signInWithGoogle(googleRole); } catch (err) { setError(err.message || 'Unable to start Google sign-in.'); setGoogleLoading(false); }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -441,6 +463,9 @@ function LoginPage() {
           <button className="btn btn-primary btn-block" type="submit" disabled={submitting}>
             {submitting ? <><LoaderCircle className="spinner" size={16} /> Signing in...</> : 'Login'}
           </button>
+          <div className="auth-divider"><span>OR</span></div>
+          <label><span>Google account type</span><select value={googleRole} onChange={(e) => setGoogleRole(e.target.value)}><option value="patient">Patient</option><option value="doctor">Doctor</option></select></label>
+          <button className="btn btn-secondary btn-block" type="button" onClick={handleGoogle} disabled={googleLoading}>{googleLoading ? 'Connecting to Google...' : 'Continue with Google'}</button>
 
           <div className="auth-footer">
             <a href="#">Forgot password</a>
@@ -539,6 +564,12 @@ function SignupPage() {
   const [form, setForm] = React.useState({ full_name: '', email: '', password: '', confirm_password: '', role: 'patient' });
   const [error, setError] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
+  const [googleLoading, setGoogleLoading] = React.useState(false);
+
+  async function handleGoogle() {
+    setGoogleLoading(true); setError('');
+    try { await signInWithGoogle(form.role); } catch (err) { setError(err.message || 'Unable to start Google sign-in.'); setGoogleLoading(false); }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -616,6 +647,8 @@ function SignupPage() {
           <button className="btn btn-primary btn-block" type="submit" disabled={submitting}>
             {submitting ? <><LoaderCircle className="spinner" size={16} /> Creating account...</> : 'Signup'}
           </button>
+          <div className="auth-divider"><span>OR</span></div>
+          <button className="btn btn-secondary btn-block" type="button" onClick={handleGoogle} disabled={googleLoading}>{googleLoading ? 'Connecting to Google...' : 'Continue with Google'}</button>
 
           <div className="auth-footer">
             <span>Already have an account?</span>
@@ -627,6 +660,38 @@ function SignupPage() {
   );
 }
 
+function AuthCallbackPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { setSession } = useAuth();
+  const [error, setError] = React.useState('');
+
+  React.useEffect(() => {
+    let active = true;
+    async function restore() {
+      try {
+        const requestedRole = searchParams.get('role') === 'doctor' ? 'doctor' : 'patient';
+        const response = await completeGoogleSession(requestedRole);
+        if (!active) return;
+        setSession({
+          accessToken: response.access_token || '',
+          refreshToken: response.refresh_token || '',
+          userId: response.user_id || '',
+          role: normalizeRole(response.role),
+          patientId: localStorage.getItem(STORAGE_KEYS.patientId) || '',
+        });
+        navigate('/dashboard', { replace: true });
+      } catch (err) {
+        if (active) setError(err.message || 'Google sign-in could not be completed.');
+      }
+    }
+    restore();
+    return () => { active = false; };
+  }, [navigate, searchParams, setSession]);
+
+  return <div className="auth-shell auth-shell-medical"><section className="auth-card auth-card-medical"><div className="auth-header"><div className="brand-mark"><HeartPulse size={18} /></div><div><h2>Completing sign-in</h2><p>Restoring your secure MAHIP session.</p></div></div>{error ? <><div className="notice error">{error}</div><Link to="/login" className="btn btn-primary btn-block">Return to login</Link></> : <LoaderCircle className="spinner large" size={30} />}</section></div>;
+}
+
 function AppLayout() {
   const { session, logout } = useAuth();
   const role = normalizeRole(session.role);
@@ -635,6 +700,7 @@ function AppLayout() {
         { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { to: '/profile', label: 'My Profile', icon: UserCircle2 },
         { to: '/patients', label: 'Patients', icon: Users },
+        { to: '/doctor/patients/new', label: 'Add patient', icon: UserCircle2 },
         { to: '/appointments', label: 'Appointments', icon: CalendarDays },
         { to: '/reports', label: 'Reports', icon: FileText },
         { to: '/images', label: 'X-rays', icon: ImageIcon },
@@ -703,6 +769,7 @@ function AppLayout() {
           <Route path="/patient/create" element={<PatientOnlyRoute><PatientCreationPage /></PatientOnlyRoute>} />
           <Route path="/patients" element={<DoctorOnlyRoute><PatientsPage /></DoctorOnlyRoute>} />
           <Route path="/patients/:id" element={<DoctorOnlyRoute><PatientDetailPage /></DoctorOnlyRoute>} />
+          <Route path="/doctor/patients/new" element={<DoctorOnlyRoute><DoctorWalkInPatientPage /></DoctorOnlyRoute>} />
           <Route path="/doctors" element={<PatientOnlyRoute><DoctorsPage /></PatientOnlyRoute>} />
           <Route path="/appointments" element={<AppointmentsPage />} />
           <Route path="/reports" element={<ReportsPage />} />
@@ -760,8 +827,8 @@ function DashboardPage() {
         setLoading(true);
         setError('');
         if (role === 'doctor') {
-          const doctorList = await listDoctors();
-          setDoctors(Array.isArray(doctorList) ? doctorList : []);
+          const assignedPatients = await listDoctorPatients();
+          setDoctors(Array.isArray(assignedPatients) ? assignedPatients : []);
           setPatient(null);
           setAppointments([]);
           return;
@@ -1320,6 +1387,24 @@ function DoctorApplicationPage() {
 
 function PatientsPage() {
   const { session } = useAuth();
+  const [patients, setPatients] = React.useState([]);
+  const [search, setSearch] = React.useState('');
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState('');
+
+  async function loadPatients(value = search) {
+    try {
+      setLoading(true);
+      setError('');
+      setPatients(await listDoctorPatients(value));
+    } catch (err) {
+      setError(err.message || 'Unable to load assigned patients.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  React.useEffect(() => { loadPatients(''); }, []);
 
   if (normalizeRole(session.role) !== 'doctor') {
     return <Navigate to="/dashboard" replace />;
@@ -1328,22 +1413,83 @@ function PatientsPage() {
   return (
     <div className="page-content">
       <PageHeader title="Patients" subtitle="Authorized patient records and care workflow visibility." />
+      <div className="panel-head">
+        <input aria-label="Search patients" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, record ID or phone" />
+        <div className="inline-actions">
+          <button type="button" className="btn btn-secondary" onClick={() => loadPatients()}>Search</button>
+          <Link to="/doctor/patients/new" className="btn btn-primary">Add walk-in patient</Link>
+        </div>
+      </div>
+      {error && <div className="notice error">{error}</div>}
       <section className="panel">
         <div className="panel-head"><h3>Assigned patients</h3></div>
-        <EmptyState title="No patients yet" description="Patients associated with your care workflow will appear here." />
+        {loading ? <PageLoader title="Loading patients" /> : patients.length ? (
+          <div className="list-stack">
+            {patients.map((patient) => (
+              <div className="list-row" key={patient.id}>
+                <div><strong>{patient.full_name || 'Registered patient'}</strong><small>{patient.record_number || patient.id} · {patient.patient_type || 'registered'} · {patient.consultations_count || 0} consultation(s) · {patient.reports_count || 0} report(s) · {patient.images_count || 0} image(s)</small></div>
+                <Link to={`/patients/${patient.id}`} className="muted-link">Open history</Link>
+              </div>
+            ))}
+          </div>
+        ) : <EmptyState title="No patients yet" description="Add a walk-in patient or establish an authorized care relationship." />}
       </section>
     </div>
   );
 }
 
+function DoctorWalkInPatientPage() {
+  const navigate = useNavigate();
+  const [form, setForm] = React.useState({ full_name: '', date_of_birth: '', gender: '', contact_phone: '', medical_history: '', allergies: '', existing_conditions: '', current_medications: '', initial_observations: '' });
+  const [error, setError] = React.useState('');
+  const [saving, setSaving] = React.useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setSaving(true); setError('');
+    try {
+      const patient = await createWalkInPatient(form);
+      navigate(`/patients/${patient.id}`);
+    } catch (err) {
+      setError(err.message || 'Unable to create walk-in patient.');
+    } finally { setSaving(false); }
+  }
+
+  return <div className="page-content">
+    <PageHeader title="Add walk-in patient" subtitle="Create a secure doctor-managed record without requiring a MAHIP account." />
+    <form className="panel form-stack" onSubmit={submit}>
+      {error && <div className="notice error">{error}</div>}
+      <label><span>Full name</span><input required value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} /></label>
+      <div className="form-grid">
+        <label><span>Date of birth</span><input type="date" value={form.date_of_birth} onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })} /></label>
+        <label><span>Sex</span><select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })}><option value="">Not specified</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></select></label>
+        <label><span>Contact phone</span><input value={form.contact_phone} onChange={(e) => setForm({ ...form, contact_phone: e.target.value })} /></label>
+      </div>
+      <label><span>Medical history</span><textarea rows={3} value={form.medical_history} onChange={(e) => setForm({ ...form, medical_history: e.target.value })} /></label>
+      <label><span>Allergies</span><textarea rows={2} value={form.allergies} onChange={(e) => setForm({ ...form, allergies: e.target.value })} /></label>
+      <label><span>Existing conditions</span><textarea rows={2} value={form.existing_conditions} onChange={(e) => setForm({ ...form, existing_conditions: e.target.value })} /></label>
+      <label><span>Current medications</span><textarea rows={2} value={form.current_medications} onChange={(e) => setForm({ ...form, current_medications: e.target.value })} /></label>
+      <label><span>Initial observations</span><textarea rows={3} value={form.initial_observations} onChange={(e) => setForm({ ...form, initial_observations: e.target.value })} /></label>
+      <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Creating record...' : 'Create patient record'}</button>
+    </form>
+  </div>;
+}
+
 function PatientDetailPage() {
   const { id } = useParams();
   const [patient, setPatient] = React.useState(null);
+  const [history, setHistory] = React.useState([]);
+  const [reports, setReports] = React.useState([]);
+  const [images, setImages] = React.useState([]);
+  const [cases, setCases] = React.useState([]);
+  const [consultation, setConsultation] = React.useState({ symptoms: '', clinical_notes: '', recommendations: '', follow_up_date: '' });
+  const [savingConsultation, setSavingConsultation] = React.useState(false);
+  const [consultationError, setConsultationError] = React.useState('');
   const [loading, setLoading] = React.useState(true);
 
   React.useEffect(() => {
-    getPatient(id)
-      .then((record) => setPatient(record))
+    Promise.all([getPatient(id), getPatientHistory(id).catch(() => ({ consultations: [] }))])
+      .then(([record, timeline]) => { setPatient(record); setHistory(timeline.consultations || []); setReports(timeline.reports || []); setImages(timeline.images || []); setCases(timeline.cases || []); })
       .catch(() => setPatient(null))
       .finally(() => setLoading(false));
   }, [id]);
@@ -1351,18 +1497,52 @@ function PatientDetailPage() {
   if (loading) return <PageLoader title="Patient details" />;
   if (!patient) return <EmptyState title="Patient not found." description="The requested patient record was not returned by the backend." />;
 
+  async function saveConsultation(event) {
+    event.preventDefault();
+    setSavingConsultation(true); setConsultationError('');
+    try {
+      const saved = await createConsultation(id, consultation);
+      setHistory((items) => [saved, ...items]);
+      setConsultation({ symptoms: '', clinical_notes: '', recommendations: '', follow_up_date: '' });
+    } catch (err) {
+      setConsultationError(err.message || 'Unable to save consultation.');
+    } finally { setSavingConsultation(false); }
+  }
+
   return (
     <div className="page-content">
-      <PageHeader title="Patient record" subtitle={`Showing details for ${patient.profile_id}`} />
+      <PageHeader title="Patient record" subtitle={`Showing history for ${patient.full_name || patient.record_number || patient.id}`} />
       <section className="panel detail-panel">
         <div className="detail-list">
           <div><span>Patient ID</span><strong>{patient.id}</strong></div>
+          <div><span>Record number</span><strong>{patient.record_number || 'Registered account'}</strong></div>
+          <div><span>Patient type</span><strong>{patient.patient_type || 'registered'}</strong></div>
           <div><span>Profile ID</span><strong>{patient.profile_id}</strong></div>
           <div><span>Date of birth</span><strong>{patient.date_of_birth || 'Not specified'}</strong></div>
           <div><span>Gender</span><strong>{patient.gender || 'Not specified'}</strong></div>
           <div><span>Blood group</span><strong>{patient.blood_group || 'Not specified'}</strong></div>
           <div><span>Medical history</span><strong>{patient.medical_history || 'No history recorded'}</strong></div>
         </div>
+      </section>
+      <section className="panel">
+        <div className="panel-head"><h3>Consultation history</h3><span className="muted-text">{history.length} consultation(s)</span></div>
+        {history.length ? <div className="list-stack">{history.map((item) => <div className="list-row" key={item.id}><div><strong>{new Date(item.created_at).toLocaleString()}</strong><small>{item.symptoms || 'No symptoms recorded'}</small><small>{item.clinical_notes || 'No clinical notes recorded'}</small></div></div>)}</div> : <EmptyState title="No consultations yet" description="This patient’s saved consultations will appear here." />}
+      </section>
+      <div className="two-column-grid">
+        <section className="panel"><div className="panel-head"><h3>Medical reports</h3></div>{reports.length ? <div className="list-stack">{reports.map((report) => <div className="list-row" key={report.id}><div><strong>{report.file_name}</strong><small>{report.analysis_status} · {report.uploaded_at ? new Date(report.uploaded_at).toLocaleDateString() : ''}</small></div></div>)}</div> : <EmptyState title="No reports" description="Uploaded reports will remain attached to this patient." />}</section>
+        <section className="panel"><div className="panel-head"><h3>X-rays</h3></div>{images.length ? <div className="list-stack">{images.map((image) => <div className="list-row" key={image.id}><div><strong>{image.file_name}</strong><small>{image.analysis_status} · {image.model_name || 'Model pending'}</small></div></div>)}</div> : <EmptyState title="No X-rays" description="Uploaded images will remain attached to this patient." />}</section>
+      </div>
+      <section className="panel"><div className="panel-head"><h3>AI analysis history</h3></div>{cases.length ? <div className="list-stack">{cases.map((item) => <div className="list-row" key={item.id}><div><strong>{item.status || 'Case'}</strong><small>{item.clinical_summary || 'Clinical summary pending'}</small></div><Link to={`/cases/${item.id}`} className="muted-link">Review</Link></div>)}</div> : <EmptyState title="No saved AI analyses" description="Completed analyses linked to consultations will appear here." />}</section>
+      <section className="panel">
+        <div className="panel-head"><h3>Save consultation</h3><span className="muted-text">Each consultation is retained separately.</span></div>
+        <form className="form-stack" onSubmit={saveConsultation}>
+          {consultationError && <div className="notice error">{consultationError}</div>}
+          <label><span>Current symptoms</span><textarea rows={3} value={consultation.symptoms} onChange={(e) => setConsultation({ ...consultation, symptoms: e.target.value })} /></label>
+          <label><span>Clinical notes</span><textarea rows={3} value={consultation.clinical_notes} onChange={(e) => setConsultation({ ...consultation, clinical_notes: e.target.value })} required /></label>
+          <label><span>Recommendations</span><textarea rows={3} value={consultation.recommendations} onChange={(e) => setConsultation({ ...consultation, recommendations: e.target.value })} /></label>
+          <label><span>Follow-up date</span><input type="date" value={consultation.follow_up_date} onChange={(e) => setConsultation({ ...consultation, follow_up_date: e.target.value })} /></label>
+          <button className="btn btn-primary" type="submit" disabled={savingConsultation}>{savingConsultation ? 'Saving...' : 'Save consultation'}</button>
+        </form>
       </section>
     </div>
   );
@@ -1938,10 +2118,22 @@ function CaseDetailPage() {
 
 function AIAnalysisPage() {
   const { entries, addEntry } = useEntries();
+  const { session } = useAuth();
+  const role = normalizeRole(session.role);
+  const [patients, setPatients] = React.useState([]);
   const [form, setForm] = React.useState({ patient_id: localStorage.getItem(STORAGE_KEYS.patientId) || '', symptoms: '', report_id: '', image_id: '' });
+  const [notes, setNotes] = React.useState({ clinical_notes: '', recommendations: '', follow_up_date: '' });
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
   const [result, setResult] = React.useState(null);
+
+  React.useEffect(() => {
+    if (role !== 'doctor') return;
+    listDoctorPatients().then((items) => {
+      setPatients(items || []);
+      if (!form.patient_id && items?.[0]?.id) setForm((current) => ({ ...current, patient_id: items[0].id }));
+    }).catch(() => {});
+  }, [role]);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -1953,6 +2145,7 @@ function AIAnalysisPage() {
         symptoms: form.symptoms,
         report_id: form.report_id || null,
         image_id: form.image_id || null,
+        medical_history: '',
       });
       setResult(response);
       if (response.case_id) {
@@ -1975,7 +2168,7 @@ function AIAnalysisPage() {
           <form onSubmit={handleSubmit} className="form-stack">
             <label>
               <span>Patient ID</span>
-              <input type="text" value={form.patient_id} onChange={(e) => setForm({ ...form, patient_id: e.target.value })} required />
+              {role === 'doctor' && patients.length ? <select value={form.patient_id} onChange={(e) => setForm({ ...form, patient_id: e.target.value })} required><option value="">Select an assigned patient</option>{patients.map((patient) => <option key={patient.id} value={patient.id}>{patient.full_name || patient.record_number || patient.id}</option>)}</select> : <input type="text" value={form.patient_id} onChange={(e) => setForm({ ...form, patient_id: e.target.value })} required />}
             </label>
             <label>
               <span>Symptoms</span>
@@ -2003,6 +2196,13 @@ function AIAnalysisPage() {
               <h4>AI-assisted clinical decision support</h4>
               <p className="soft-note">This information is AI-assisted decision support and is not a definitive medical diagnosis.</p>
               <pre>{JSON.stringify(result, null, 2)}</pre>
+              {role === 'doctor' && result.case_id && <form className="form-stack" onSubmit={async (event) => { event.preventDefault(); try { await createConsultation(form.patient_id, { symptoms: form.symptoms, ...notes, case_id: result.case_id }); setNotes({ clinical_notes: '', recommendations: '', follow_up_date: '' }); } catch (err) { setError(err.message || 'Unable to save consultation.'); } }}>
+                <h4>Save doctor review</h4>
+                <label><span>Clinical notes</span><textarea rows={3} value={notes.clinical_notes} onChange={(e) => setNotes({ ...notes, clinical_notes: e.target.value })} required /></label>
+                <label><span>Recommendations</span><textarea rows={3} value={notes.recommendations} onChange={(e) => setNotes({ ...notes, recommendations: e.target.value })} /></label>
+                <label><span>Follow-up date</span><input type="date" value={notes.follow_up_date} onChange={(e) => setNotes({ ...notes, follow_up_date: e.target.value })} /></label>
+                <button className="btn btn-secondary" type="submit">Save consultation</button>
+              </form>}
             </div>
           ) : (
             <EmptyState title="No workflow result yet." description="Run the orchestrator to unlock the patient, report, image, and diagnosis support flow." />
@@ -2296,6 +2496,7 @@ function App() {
               <Route path="/admin/*" element={<AdminPortal />} />
               <Route path="/login" element={<PublicOnlyRoute><LoginPage /></PublicOnlyRoute>} />
               <Route path="/signup" element={<PublicOnlyRoute><SignupPage /></PublicOnlyRoute>} />
+              <Route path="/auth/callback" element={<AuthCallbackPage />} />
             <Route path="/*" element={<ProtectedRoute><AppLayout /></ProtectedRoute>} />
           </Routes>
         </BrowserRouter>

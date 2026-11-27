@@ -12,6 +12,9 @@ class OrchestratorRequest(BaseModel):
     symptoms: str = ""
     report_id: str | None = None
     image_id: str | None = None
+    consultation_id: str | None = None
+    medical_history: str = ""
+    clinical_observations: str = ""
 
 
 class CaseResponse(BaseModel):

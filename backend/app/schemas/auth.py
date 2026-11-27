@@ -42,3 +42,7 @@ class AuthResponse(BaseModel):
     user_id: str | None = None
     role: str | None = None
     message: str
+
+
+class OAuthCompleteRequest(BaseModel):
+    role: Literal["patient", "doctor"] = "patient"

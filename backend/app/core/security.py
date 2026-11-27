@@ -71,6 +71,17 @@ def require_role(user: CurrentUser, *roles: str) -> None:
         raise HTTPException(status_code=403, detail="You are not authorized to perform this action.")
 
 
+def get_approved_doctor_id(user: CurrentUser) -> str | None:
+    if user.role != "doctor":
+        return None
+    result = (supabase_module.supabase.table("doctors").select("id,verification_status")
+              .eq("profile_id", str(user.profile_id)).maybe_single().execute())
+    doctor = _as_row(getattr(result, "data", None))
+    if not doctor or doctor.get("verification_status") != "approved":
+        raise HTTPException(status_code=403, detail="Doctor approval is required for clinical records.")
+    return str(doctor["id"])
+
+
 def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
     try:
         patient = _as_row(
@@ -96,13 +107,13 @@ def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
         try:
             doctor_result = (
                 supabase_module.supabase.table("doctors")
-                .select("id")
+                .select("id,verification_status")
                 .eq("profile_id", str(user.profile_id))
                 .maybe_single()
                 .execute()
             )
             doctor = _as_row(getattr(doctor_result, "data", None))
-            if doctor:
+            if doctor and doctor.get("verification_status") == "approved":
                 appointments = (
                     supabase_module.supabase.table("appointments")
                     .select("id")
@@ -121,6 +132,18 @@ def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
                     .data
                 )
                 if appointments or cases:
+                    return patient
+                relationships = (
+                    supabase_module.supabase.table("doctor_patient_relationships")
+                    .select("id")
+                    .eq("doctor_id", doctor["id"])
+                    .eq("patient_id", str(patient_id))
+                    .eq("relationship_status", "active")
+                    .limit(1)
+                    .execute()
+                    .data
+                )
+                if relationships:
                     return patient
         except Exception as exc:
             logger.exception("Unable to validate doctor patient assignment")

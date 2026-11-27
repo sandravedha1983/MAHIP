@@ -4,14 +4,8 @@
 
 create extension if not exists pgcrypto;
 
-drop table if exists public.agent_logs cascade;
-drop table if exists public.cases cascade;
-drop table if exists public.medical_images cascade;
-drop table if exists public.medical_reports cascade;
-drop table if exists public.appointments cascade;
-drop table if exists public.doctors cascade;
-drop table if exists public.patients cascade;
-drop table if exists public.profiles cascade;
+-- This is an additive baseline schema. Never drop production tables from a
+-- deployment script; apply changes through reviewed migrations instead.
 
 create table public.profiles (
     id uuid primary key references auth.users(id) on delete cascade,
@@ -156,10 +150,7 @@ begin
     new.id,
     coalesce(new.raw_user_meta_data ->> 'full_name', ''),
     new.email,
-    case
-      when new.raw_user_meta_data ->> 'role' = 'doctor' then 'doctor'
-      else 'patient'
-    end
+    'patient'
   );
   return new;
 end;
