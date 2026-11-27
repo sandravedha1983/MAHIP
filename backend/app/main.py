@@ -5,13 +5,10 @@ from app.api import health, auth, patients, doctors, appointments, reports, imag
 from app.api import rag
 settings = get_settings()
 
-LOCAL_FRONTEND_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:5174",
-    "http://127.0.0.1:5174",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
+FRONTEND_ORIGINS = [
+    origin.strip()
+    for origin in settings.cors_origins.split(",")
+    if origin.strip()
 ]
 
 app = FastAPI(
@@ -46,7 +43,7 @@ def root():
 # unhandled server-error responses, not only successful and validation routes.
 app = CORSMiddleware(
     app=app,
-    allow_origins=LOCAL_FRONTEND_ORIGINS,
+    allow_origins=FRONTEND_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

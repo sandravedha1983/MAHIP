@@ -1,14 +1,17 @@
 import tempfile
 from pathlib import Path
+from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from app.core.config import get_settings
 from app.db.supabase import supabase
 from app.services.storage import upload_file, download_file
 from app.agents.image_agent import analyze_image
+from app.core.security import CurrentUser, get_current_user, require_patient_access
 
 settings = get_settings()
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 router = APIRouter(
     prefix="/images",
@@ -20,7 +23,12 @@ router = APIRouter(
 async def upload_image(
     patient_id: str = Form(...),
     file: UploadFile = File(...),
+    user: CurrentUser = Depends(get_current_user),
 ):
+    try:
+        require_patient_access(user, UUID(patient_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="patient_id must be a valid UUID.") from exc
     allowed = {
         "image/png",
         "image/jpeg",
@@ -40,6 +48,8 @@ async def upload_image(
             status_code=400,
             detail="Uploaded image is empty.",
         )
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Medical images must be 10 MB or smaller.")
 
     path = upload_file(
         settings.images_bucket,
@@ -73,7 +83,7 @@ async def upload_image(
 
 
 @router.post("/{image_id}/analyze")
-async def analyze_uploaded_image(image_id: str):
+async def analyze_uploaded_image(image_id: str, user: CurrentUser = Depends(get_current_user)):
     # Get image record
     result = (
         supabase
@@ -91,6 +101,10 @@ async def analyze_uploaded_image(image_id: str):
         )
 
     image_record = result.data
+    try:
+        require_patient_access(user, UUID(image_record["patient_id"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="Image has an invalid patient reference.") from exc
     storage_path = image_record["file_url"]
 
     try:
@@ -150,7 +164,7 @@ async def analyze_uploaded_image(image_id: str):
 
         raise HTTPException(
             status_code=503,
-            detail=str(exc),
+            detail="The stored image is unavailable for analysis.",
         )
 
     except Exception as exc:
@@ -160,5 +174,5 @@ async def analyze_uploaded_image(image_id: str):
 
         raise HTTPException(
             status_code=500,
-            detail=f"Image analysis failed: {exc}",
-        )
+            detail="Image analysis failed. Please try again later.",
+        ) from exc

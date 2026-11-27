@@ -1,12 +1,16 @@
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from app.core.config import get_settings
 from app.db.supabase import supabase
 from app.services.report_service import extract_pdf_text
 from app.agents.report_agent import analyze_report
 from app.services.storage import upload_file
+from app.core.security import CurrentUser, get_current_user, require_patient_access
 
 settings = get_settings()
+MAX_REPORT_BYTES = 10 * 1024 * 1024
 
 router = APIRouter(
     prefix="/reports",
@@ -18,7 +22,12 @@ router = APIRouter(
 async def upload_report(
     patient_id: str = Form(...),
     file: UploadFile = File(...),
+    user: CurrentUser = Depends(get_current_user),
 ):
+    try:
+        require_patient_access(user, UUID(patient_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="patient_id must be a valid UUID.") from exc
     allowed_types = {
         "application/pdf",
         "text/plain",
@@ -37,6 +46,8 @@ async def upload_report(
             status_code=400,
             detail="Uploaded report is empty.",
         )
+    if len(content) > MAX_REPORT_BYTES:
+        raise HTTPException(status_code=413, detail="Medical reports must be 10 MB or smaller.")
 
     filename = file.filename or "medical_report.pdf"
 
@@ -90,7 +101,7 @@ async def upload_report(
 
 
 @router.post("/{report_id}/analyze")
-def analyze_report_endpoint(report_id: str):
+def analyze_report_endpoint(report_id: str, user: CurrentUser = Depends(get_current_user)):
 
     result = (
         supabase
@@ -108,6 +119,10 @@ def analyze_report_endpoint(report_id: str):
         )
 
     row = result.data
+    try:
+        require_patient_access(user, UUID(row["patient_id"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="Report has an invalid patient reference.") from exc
     extracted_text = row.get("extracted_text", "")
 
     if not extracted_text.strip():
@@ -150,7 +165,4 @@ def analyze_report_endpoint(report_id: str):
             "analysis_status": "failed"
         }).eq("id", report_id).execute()
 
-        raise HTTPException(
-            status_code=500,
-            detail=f"Report analysis failed: {exc}",
-        )
+        raise HTTPException(status_code=500, detail="Report analysis failed. Please try again later.") from exc

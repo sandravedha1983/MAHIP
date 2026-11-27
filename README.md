@@ -75,7 +75,12 @@ SUPABASE_SERVER_KEY=YOUR_SERVER_SECRET_OR_SERVICE_ROLE_KEY
 LLM_PROVIDER=mock
 OPENAI_API_KEY=
 OPENAI_MODEL=
+CORS_ORIGINS=http://localhost:5173,https://mahip-frontend.vercel.app
 ```
+
+`CORS_ORIGINS` is a comma-separated allowlist. Set it in Render to the exact
+Vercel deployment origin (and any required preview origin); do not use `*` with
+credentials enabled.
 
 `LLM_PROVIDER=mock` lets the backend run without an LLM key. For real LLM output, set `LLM_PROVIDER=openai` and provide an API key/model.
 
@@ -99,6 +104,8 @@ npm run dev
 
 Set `VITE_API_BASE_URL=http://127.0.0.1:8000` in `frontend/.env` for local development.
 For deployment, set it to the public URL of the deployed backend before building the frontend.
+On Vercel, configure `VITE_API_BASE_URL=https://mahip.onrender.com` and redeploy
+after changing it because Vite embeds environment variables during the build.
 
 ## 4. RAG
 

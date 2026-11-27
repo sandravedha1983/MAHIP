@@ -42,6 +42,7 @@ import { createCase, getCase } from './services/api/cases.js';
 import { searchKnowledge } from './services/api/rag.js';
 import { analyzeOrchestrator } from './services/api/orchestrator.js';
 import { getAgentLogs } from './services/api/agentLogs.js';
+import { apiRequest } from './services/api/client.js';
 
 import heroBackground from './assets/ChatGPT Image Sep 30, 2026, 05_57_23 PM.png';
 import clinicalScene from './assets/XsgbuzELTYXu3hPYXU6bNFEaJ1A1uutkK6oIgVPQtG1dez97fr10YORn6An-wWqc1VrY9BWIsYu0WR3pDTHNmVHeYr4vBZl-vPDvyXxMw-ZeIMZHiLM2rk9waETC5RTIuQ3vvjH1nY6zgVRuomwrjSVg2wPGDT8J2N_RXu_qQRobFfm-OG6Nxi96t8mnVXxX.jpg';
@@ -2142,20 +2143,10 @@ function AdminPage() {
     try {
       setLoading(true);
       setError('');
-      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/admin/dashboard`, {
-        headers: { Authorization: `Bearer ${session.accessToken}` },
-        credentials: 'include',
-      });
-      const dashboardPayload = await response.json();
-      if (!response.ok) throw new Error(dashboardPayload.detail || 'Unable to load the admin dashboard.');
+      const dashboardPayload = await apiRequest('/admin/dashboard', { requireAuth: true });
       setStats(dashboardPayload.stats || { patients: 0, doctors: 0, pending_doctors: 0, approved_doctors: 0, rejected_doctors: 0 });
 
-      const doctorListResponse = await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/admin/doctors`, {
-        headers: { Authorization: `Bearer ${session.accessToken}` },
-        credentials: 'include',
-      });
-      const doctorListPayload = await doctorListResponse.json();
-      if (!doctorListResponse.ok) throw new Error(doctorListPayload.detail || 'Unable to load doctor applications.');
+      const doctorListPayload = await apiRequest('/admin/doctors', { requireAuth: true });
       setApplications(Array.isArray(doctorListPayload) ? doctorListPayload : []);
     } catch (err) {
       setError(err.message || 'Unable to load the admin dashboard.');
@@ -2170,17 +2161,11 @@ function AdminPage() {
 
   async function updateStatus(doctorId, decision) {
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/admin/doctors/${doctorId}/review`, {
+      const payload = await apiRequest(`/admin/doctors/${doctorId}/review`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.accessToken}`,
-        },
-        credentials: 'include',
-        body: JSON.stringify({ decision, notes: `${decision} via admin dashboard.` }),
+        body: { decision, notes: `${decision} via admin dashboard.` },
+        requireAuth: true,
       });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.detail || 'Unable to update doctor verification.');
       setApplications((current) => current.map((item) => item.id === doctorId ? { ...item, verification_status: decision, is_available: decision === 'approved' } : item));
       setStats((current) => ({ ...current, pending_doctors: Math.max(0, current.pending_doctors - 1), approved_doctors: current.approved_doctors + (decision === 'approved' ? 1 : 0), rejected_doctors: current.rejected_doctors + (decision === 'rejected' ? 1 : 0) }));
     } catch (err) {
