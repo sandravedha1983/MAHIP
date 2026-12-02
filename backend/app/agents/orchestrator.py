@@ -1,4 +1,6 @@
+import logging
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -7,8 +9,12 @@ from app.agents.image_agent import analyze_image
 from app.agents.patient_agent import extract_symptoms
 from app.agents.rag_agent import retrieve_knowledge
 from app.agents.report_agent import analyze_report
+from app.core.config import get_settings
 from app.db.supabase import supabase
 from app.services.storage import download_file
+
+logger = logging.getLogger(__name__)
+settings = get_settings()
 
 
 def _log(
@@ -22,12 +28,21 @@ def _log(
         "case_id": case_id,
         "agent_name": agent_name,
         "agent_type": "specialized",
-        "output_data": output,
+        # Agent outputs contain patient details. Persist execution status only.
+        "output_data": {"status": status},
         "status": status,
         "execution_time_ms": int(
             (time.perf_counter() - started) * 1000
         ),
     }).execute()
+
+
+def _set_agent_status(case_id: str, agent_name: str, status: str) -> None:
+    """Persist progress without copying patient input into agent logs."""
+    row = supabase.table("cases").select("workflow_status").eq("id", case_id).maybe_single().execute().data or {}
+    workflow = row.get("workflow_status") or {}
+    workflow[agent_name] = status
+    supabase.table("cases").update({"workflow_status": workflow}).eq("id", case_id).execute()
 
 
 def run_case(
@@ -36,6 +51,12 @@ def run_case(
     symptoms_text: str,
     report_id: str | None,
     image_id: str | None,
+    medical_history: str = "",
+    clinical_observations: str = "",
+    symptom_duration: str = "",
+    symptom_severity: str = "",
+    medication_history: str = "",
+    allergies: str = "",
 ):
 
     # ---------------------------------------------------------
@@ -43,9 +64,32 @@ def run_case(
     # ---------------------------------------------------------
     started = time.perf_counter()
 
-    symptoms = extract_symptoms(
-        symptoms_text
+    patient_record = supabase.table("patients").select(
+        "patient_type,existing_conditions,current_medications,initial_observations,medical_history,allergies"
+    ).eq("id", patient_id).maybe_single().execute().data or {}
+    patient_record_context = "\n".join(
+        f"{label}: {patient_record[field]}"
+        for field, label in (
+            ("existing_conditions", "Existing conditions"),
+            ("current_medications", "Current medications"),
+            ("initial_observations", "Initial observations"),
+        )
+        if patient_record.get(field)
     )
+    patient_context = "\n".join(part for part in (symptoms_text, clinical_observations, patient_record_context) if part)
+    full_history_context = "\n".join(part for part in (medical_history, patient_record_context, patient_record.get("medical_history") or "") if part)
+    patient_allergies = allergies or patient_record.get("allergies") or ""
+    patient_medications = medication_history or patient_record.get("current_medications") or ""
+    patient_history = full_history_context
+    symptoms = extract_symptoms(
+        patient_context,
+        duration=symptom_duration,
+        severity=symptom_severity,
+        medical_history=patient_history,
+        medication_history=patient_medications,
+        allergies=patient_allergies,
+    )
+    _set_agent_status(case_id, "patient_agent", "completed")
 
     _log(
         case_id,
@@ -58,36 +102,60 @@ def run_case(
     # 2. Medical Report Agent
     # ---------------------------------------------------------
     report_result = None
+    report_text = ""
 
     if report_id:
 
+        _set_agent_status(case_id, "report_agent", "processing")
+
         started = time.perf_counter()
 
-        result = (
-            supabase
-            .table("medical_reports")
-            .select("*")
-            .eq("id", report_id)
-            .single()
-            .execute()
-        )
-
-        if not result.data:
-            raise ValueError(
-                "Medical report not found."
+        try:
+            result = (
+                supabase.table("medical_reports").select("*")
+                .eq("id", report_id).single().execute()
             )
-
-        row = result.data
-
-        report_result = analyze_report(
-            row.get("extracted_text", "")
-        )
+            if not result.data:
+                raise ValueError("Medical report not found.")
+            row = result.data
+            report_text = row.get("extracted_text", "")
+            if not report_text.strip():
+                raise ValueError("The report has no extracted text to analyze.")
+            report_result = analyze_report(report_text)
+            if not isinstance(report_result, dict):
+                raise RuntimeError("The report agent returned an invalid result.")
+            supabase.table("medical_reports").update({
+                "analysis_status": "completed",
+                "analysis_result": report_result,
+        "analyzed_at": datetime.now(timezone.utc).isoformat(),
+            }).eq("id", report_id).execute()
+            report_status = report_result.get("status")
+            _set_agent_status(
+                case_id, "report_agent",
+                "completed" if report_status not in {"analysis_unavailable", "failed"} else report_status,
+            )
+        except Exception as exc:
+            report_result = {
+                "status": "failed",
+                "message": "The report could not be analyzed. The case continues with other available evidence.",
+                "clinical_note": "No report interpretation was produced; clinician review is required.",
+            }
+            try:
+                supabase.table("medical_reports").update({
+                    "analysis_status": "failed",
+                    "analysis_result": report_result,
+                }).eq("id", report_id).execute()
+            except Exception as persist_exc:
+                logger.error("Unable to persist failed report status (%s).", type(persist_exc).__name__)
+            _set_agent_status(case_id, "report_agent", "failed")
+            logger.error("Orchestrated report analysis failed (%s).", type(exc).__name__)
 
         _log(
             case_id,
             "report_agent",
             started,
             report_result,
+            status="failed" if report_result.get("status") == "failed" else "success",
         )
 
     # ---------------------------------------------------------
@@ -96,6 +164,8 @@ def run_case(
     image_result = None
 
     if image_id:
+
+        _set_agent_status(case_id, "image_agent", "processing")
 
         started = time.perf_counter()
 
@@ -127,10 +197,10 @@ def run_case(
         try:
             # Download the private image using the
             # server-side Supabase client.
-            image_bytes = download_file(
-                "medical-images",
-                storage_path,
-            )
+            supabase.table("medical_images").update({
+                "analysis_status": "processing",
+            }).eq("id", image_id).execute()
+            image_bytes = download_file(settings.images_bucket, storage_path)
 
             suffix = (
                 Path(
@@ -164,10 +234,16 @@ def run_case(
             ).update({
                 "analysis_status": "completed",
                 "analysis_result": image_result,
+                "prediction": image_result,
+                "confidence": image_result.get("confidence"),
+                "findings": image_result.get("prediction"),
+                "model_name": image_result.get("model_architecture", "DenseNet-121"),
+                "model_version": image_result.get("model_version"),
             }).eq(
                 "id",
                 image_id,
             ).execute()
+            _set_agent_status(case_id, "image_agent", "completed")
 
             _log(
                 case_id,
@@ -176,11 +252,11 @@ def run_case(
                 image_result,
             )
 
-        except FileNotFoundError as exc:
+        except FileNotFoundError:
 
             image_result = {
                 "status": "model_not_available",
-                "message": str(exc),
+                "message": "The X-ray model is unavailable on this server.",
                 "clinical_note": (
                     "The X-ray model is not currently "
                     "available. No image classification "
@@ -193,14 +269,19 @@ def run_case(
                 "image_agent",
                 started,
                 image_result,
-                status="unavailable",
+                status="failed",
             )
+            supabase.table("medical_images").update({
+                "analysis_status": "failed",
+                "analysis_result": image_result,
+            }).eq("id", image_id).execute()
+            _set_agent_status(case_id, "image_agent", "unavailable")
 
         except Exception as exc:
 
             image_result = {
                 "status": "analysis_failed",
-                "message": str(exc),
+                "message": "The image could not be analyzed.",
                 "clinical_note": (
                     "The image could not be analyzed. "
                     "Professional review is required."
@@ -214,6 +295,12 @@ def run_case(
                 image_result,
                 status="failed",
             )
+            supabase.table("medical_images").update({
+                "analysis_status": "failed",
+                "analysis_result": image_result,
+            }).eq("id", image_id).execute()
+            _set_agent_status(case_id, "image_agent", "failed")
+            logger.error("Orchestrated X-ray analysis failed (%s).", type(exc).__name__)
 
         finally:
 
@@ -230,8 +317,12 @@ def run_case(
     started = time.perf_counter()
 
     query_parts = [
-        symptoms_text
+        patient_context,
+        medical_history,
     ]
+
+    if report_id and report_text:
+        query_parts.append(report_text[:10000])
 
     if report_result:
 
@@ -273,6 +364,7 @@ def run_case(
         query,
         top_k=5,
     )
+    _set_agent_status(case_id, "rag_agent", "completed" if knowledge.get("result_count", len(knowledge.get("knowledge", []))) else "no_results")
 
     _log(
         case_id,
@@ -291,7 +383,9 @@ def run_case(
         report=report_result,
         image=image_result,
         knowledge=knowledge,
+        medical_history=full_history_context,
     )
+    _set_agent_status(case_id, "clinical_summary_agent", "completed" if support.get("analysis_mode") == "gemini_assisted" else "rules_based_or_unavailable")
 
     _log(
         case_id,
@@ -344,7 +438,25 @@ def run_case(
             "clinical_summary"
         ),
 
-        "status": "reviewed",
+        "medical_history": {
+            "doctor_supplied_notes": medical_history,
+            "symptom_duration": symptom_duration,
+            "symptom_severity": symptom_severity,
+            "medication_history": patient_medications,
+            "allergies": patient_allergies,
+            "patient_record_context": patient_record,
+        },
+        "workflow_status": {
+            "patient_agent": "completed",
+            **({"report_agent": report_result.get("status", "completed") if report_result and report_result.get("status") in {"failed", "analysis_unavailable"} else "completed"} if report_id else {}),
+            **({"image_agent": "completed" if image_result and image_result.get("status") != "analysis_failed" and image_result.get("status") != "model_not_available" else "failed"} if image_id else {}),
+            "rag_agent": "completed" if knowledge.get("result_count", len(knowledge.get("knowledge", []))) else "no_results",
+            "clinical_summary_agent": "completed" if support.get("analysis_mode") == "gemini_assisted" else "rules_based_or_unavailable",
+        },
+        "failure_reason": "X-ray analysis failed; other available workflow results were saved." if image_result and image_result.get("status") in {"analysis_failed", "model_not_available"} else None,
+        # A generated analysis is open for clinician review; it is never
+        # marked reviewed until a doctor explicitly records that review.
+        "status": "failed" if image_result and image_result.get("status") in {"analysis_failed", "model_not_available"} else "open",
 
     }).eq(
         "id",
@@ -356,6 +468,10 @@ def run_case(
     # ---------------------------------------------------------
     return {
         "case_id": case_id,
+        "patient_id": patient_id,
+        "patient_context": patient_record,
+
+        "status": "failed" if image_result and image_result.get("status") in {"analysis_failed", "model_not_available"} else "open",
 
         "symptoms": symptoms,
 
@@ -366,6 +482,13 @@ def run_case(
         "knowledge": knowledge,
 
         "support": support,
+        "workflow_status": {
+            "patient_agent": "completed",
+            **({"report_agent": report_result.get("status", "completed") if report_result and report_result.get("status") in {"failed", "analysis_unavailable"} else "completed"} if report_id else {}),
+            **({"image_agent": "completed" if image_result and image_result.get("status") not in {"analysis_failed", "model_not_available"} else "failed"} if image_id else {}),
+            "rag_agent": "completed" if knowledge.get("result_count", len(knowledge.get("knowledge", []))) else "no_results",
+            "clinical_summary_agent": "completed" if support.get("analysis_mode") == "gemini_assisted" else "rules_based_or_unavailable",
+        },
 
         "workflow": [
             "patient_agent",

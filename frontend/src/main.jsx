@@ -36,11 +36,11 @@ import { completeGoogleSession, login, signInWithGoogle, signOutGoogle, signup }
 import { createPatient, getMyPatient, getPatient } from './services/api/patients.js';
 import { createDoctorApplication, getMyDoctorProfile, listDoctors } from './services/api/doctors.js';
 import { createAppointment, getPatientAppointments } from './services/api/appointments.js';
-import { uploadReport, analyzeReport } from './services/api/reports.js';
-import { uploadImage, analyzeImage } from './services/api/images.js';
+import { uploadReport, analyzeReport, getReport } from './services/api/reports.js';
+import { uploadImage, analyzeImage, getImage } from './services/api/images.js';
 import { createCase, getCase } from './services/api/cases.js';
 import { searchKnowledge } from './services/api/rag.js';
-import { analyzeOrchestrator } from './services/api/orchestrator.js';
+import { analyzeOrchestrator, getAnalysisJob } from './services/api/orchestrator.js';
 import { getAgentLogs } from './services/api/agentLogs.js';
 import { createConsultation, createWalkInPatient, getPatientHistory, listDoctorPatients } from './services/api/doctorPatients.js';
 import { supabase } from './services/supabase.js';
@@ -60,6 +60,54 @@ const STORAGE_KEYS = {
 };
 
 const emptyEntries = { reports: [], images: [], cases: [], appointments: [], logs: [], knowledge: [] };
+
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function waitForAnalysis(loadRecord, id, type, jobId, timeoutMs = 180000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (jobId) {
+      const job = await getAnalysisJob(jobId);
+      if (job.status === 'failed') {
+        const record = await loadRecord(id);
+        const error = new Error(record.analysis_result?.message || `${type} analysis failed after retries.`);
+        error.analysisRecord = record;
+        throw error;
+      }
+    }
+    const record = await loadRecord(id);
+    if (record.analysis_status === 'completed') return record;
+    if (record.analysis_status === 'failed') {
+      const error = new Error(record.analysis_result?.message || `${type} analysis failed.`);
+      error.analysisRecord = record;
+      throw error;
+    }
+    await wait(1000);
+  }
+  const error = new Error(`${type} analysis is still processing. Reopen the record to check its status.`);
+  error.analysisRecord = await loadRecord(id);
+  throw error;
+}
+
+async function waitForCase(caseId, jobId, timeoutMs = 180000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (jobId) {
+      const job = await getAnalysisJob(jobId);
+      if (job.status === 'failed') {
+        const error = new Error('Clinical analysis failed after its retry limit. Open the case for details.');
+        error.caseRecord = await getCase(caseId);
+        throw error;
+      }
+    }
+    const record = await getCase(caseId);
+    if (record.status !== 'processing') return record;
+    await wait(1000);
+  }
+  const error = new Error('Clinical analysis is still processing. Open the case history to check its status.');
+  error.caseRecord = await getCase(caseId);
+  throw error;
+}
 
 function normalizeRole(role) {
   const value = String(role || '').toLowerCase();
@@ -1529,8 +1577,8 @@ function PatientDetailPage() {
         {history.length ? <div className="list-stack">{history.map((item) => <div className="list-row" key={item.id}><div><strong>{new Date(item.created_at).toLocaleString()}</strong><small>{item.symptoms || 'No symptoms recorded'}</small><small>{item.clinical_notes || 'No clinical notes recorded'}</small></div></div>)}</div> : <EmptyState title="No consultations yet" description="This patient’s saved consultations will appear here." />}
       </section>
       <div className="two-column-grid">
-        <section className="panel"><div className="panel-head"><h3>Medical reports</h3></div>{reports.length ? <div className="list-stack">{reports.map((report) => <div className="list-row" key={report.id}><div><strong>{report.file_name}</strong><small>{report.analysis_status} · {report.uploaded_at ? new Date(report.uploaded_at).toLocaleDateString() : ''}</small></div></div>)}</div> : <EmptyState title="No reports" description="Uploaded reports will remain attached to this patient." />}</section>
-        <section className="panel"><div className="panel-head"><h3>X-rays</h3></div>{images.length ? <div className="list-stack">{images.map((image) => <div className="list-row" key={image.id}><div><strong>{image.file_name}</strong><small>{image.analysis_status} · {image.model_name || 'Model pending'}</small></div></div>)}</div> : <EmptyState title="No X-rays" description="Uploaded images will remain attached to this patient." />}</section>
+        <section className="panel"><div className="panel-head"><h3>Medical reports</h3></div>{reports.length ? <div className="list-stack">{reports.map((report) => <div className="list-row" key={report.id}><div><strong>{report.file_name}</strong><small>{report.analysis_status} · {report.uploaded_at ? new Date(report.uploaded_at).toLocaleDateString() : ''}</small>{report.analysis_result?.summary && <p>{report.analysis_result.summary}</p>}{report.analysis_result?.status === 'analysis_unavailable' && <small>AI summary unavailable; showing source transcription only.</small>}{report.analysis_result?.laboratory_values?.length > 0 && <table className="data-table"><thead><tr><th>Test</th><th>Value</th><th>Reported range</th><th>Comparison</th></tr></thead><tbody>{report.analysis_result.laboratory_values.map((item, index) => <tr key={`${report.id}-${index}`}><td>{item.test_name}</td><td>{item.value} {item.unit}</td><td>{item.reference_range || 'Not provided'}</td><td>{item.interpretation}</td></tr>)}</tbody></table>}</div></div>)}</div> : <EmptyState title="No reports" description="Uploaded reports will remain attached to this patient." />}</section>
+        <section className="panel"><div className="panel-head"><h3>Chest X-rays</h3></div>{images.length ? <div className="list-stack">{images.map((image) => <div className="list-row" key={image.id}><div><strong>{image.file_name}</strong><small>{image.analysis_status} · {image.analysis_result?.model_architecture || image.model_name || 'Model pending'}</small>{image.analysis_result?.prediction && <p>Research classifier output: {image.analysis_result.prediction} · score {image.analysis_result.confidence} (not clinically calibrated)</p>}<small>{image.analysis_result?.clinical_note || ''}</small></div></div>)}</div> : <EmptyState title="No X-rays" description="Uploaded images will remain attached to this patient." />}</section>
       </div>
       <section className="panel"><div className="panel-head"><h3>AI analysis history</h3></div>{cases.length ? <div className="list-stack">{cases.map((item) => <div className="list-row" key={item.id}><div><strong>{item.status || 'Case'}</strong><small>{item.clinical_summary || 'Clinical summary pending'}</small></div><Link to={`/cases/${item.id}`} className="muted-link">Review</Link></div>)}</div> : <EmptyState title="No saved AI analyses" description="Completed analyses linked to consultations will appear here." />}</section>
       <section className="panel">
@@ -1794,34 +1842,51 @@ function AppointmentsPage() {
 function ReportsPage() {
   const { session } = useAuth();
   const { entries, addEntry, updateEntries } = useEntries();
+  const [patients, setPatients] = React.useState([]);
+  const [selectedPatientId, setSelectedPatientId] = React.useState(localStorage.getItem(STORAGE_KEYS.patientId) || session.patientId || '');
   const [file, setFile] = React.useState(null);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
   const [status, setStatus] = React.useState('');
 
+  React.useEffect(() => {
+    if (normalizeRole(session.role) !== 'doctor') return;
+    listDoctorPatients().then((items) => {
+      setPatients(items || []);
+      if (!selectedPatientId && items?.[0]?.id) setSelectedPatientId(items[0].id);
+    }).catch((err) => setError(err.message || 'Unable to load assigned patients.'));
+  }, [session.role]);
+
   async function handleUpload(e) {
     e.preventDefault();
-    const patientId = localStorage.getItem(STORAGE_KEYS.patientId) || session.patientId || '';
+    const patientId = normalizeRole(session.role) === 'doctor' ? selectedPatientId : localStorage.getItem(STORAGE_KEYS.patientId) || session.patientId || '';
     if (!patientId || !file) {
-      setError('Create a patient profile and choose a PDF or TXT report file.');
+      setError('Create a patient profile and choose a PDF, TXT, PNG, or JPEG report file.');
       return;
     }
 
+    let uploadedRecord = null;
     try {
       setLoading(true);
       setError('');
       setStatus('Uploading');
       const uploaded = await uploadReport({ patientId, file });
+      uploadedRecord = uploaded;
       addEntry('reports', uploaded);
       setStatus('Processing');
-      const analyzed = await analyzeReport(uploaded.id);
-      const analyzedRecord = analyzed.record || { ...uploaded, analysis_result: analyzed.analysis, analysis_status: analyzed.status };
+      const analysisJob = await analyzeReport(uploaded.id);
+      const analyzedRecord = await waitForAnalysis(getReport, uploaded.id, 'Report', analysisJob.job_id);
       updateEntries('reports', (current) => [analyzedRecord, ...current.filter((item) => item.id !== uploaded.id)]);
       setStatus('Completed');
       setFile(null);
       e.target.reset();
     } catch (err) {
-      setStatus('Failed');
+      setStatus(err.analysisRecord?.analysis_status || (uploadedRecord ? 'Check status' : 'Failed'));
+      if (err.analysisRecord) {
+        updateEntries('reports', (current) => [err.analysisRecord, ...current.filter((item) => item.id !== err.analysisRecord.id)]);
+      } else if (uploadedRecord) {
+        updateEntries('reports', (current) => [uploadedRecord, ...current.filter((item) => item.id !== uploadedRecord.id)]);
+      }
       setError(err.message || 'Unable to process this report. Please try again.');
     } finally {
       setLoading(false);
@@ -1830,18 +1895,18 @@ function ReportsPage() {
 
   return (
     <div className="page-content">
-      <PageHeader title="Medical reports" subtitle="Upload PDF or TXT reports and analyze them with the backend agent." />
+      <PageHeader title="Medical reports" subtitle="Upload digital or scanned PDF, TXT, PNG, or JPEG reports for evidence extraction and analysis." />
       <div className="two-column-grid">
         <section className="panel">
           <div className="panel-head"><h3>Upload report</h3></div>
           <form onSubmit={handleUpload} className="form-stack">
             <label>
               <span>Patient ID</span>
-              <input type="text" value={localStorage.getItem(STORAGE_KEYS.patientId) || ''} readOnly />
+              {normalizeRole(session.role) === 'doctor' ? <select value={selectedPatientId} onChange={(e) => setSelectedPatientId(e.target.value)} required><option value="">Select an assigned patient</option>{patients.map((patient) => <option key={patient.id} value={patient.id}>{patient.full_name || patient.record_number || patient.id}</option>)}</select> : <input type="text" value={localStorage.getItem(STORAGE_KEYS.patientId) || session.patientId || ''} readOnly />}
             </label>
             <label>
               <span>Report file</span>
-              <input type="file" accept=".pdf,.txt" onChange={(e) => setFile(e.target.files?.[0] || null)} required />
+              <input type="file" accept="application/pdf,text/plain,image/png,image/jpeg,.pdf,.txt,.png,.jpg,.jpeg" onChange={(e) => setFile(e.target.files?.[0] || null)} required />
             </label>
             {error && <div className="notice error">{error}</div>}
             {status && <div className="notice info">Status: {status}</div>}
@@ -1877,9 +1942,15 @@ function ReportsPage() {
 function ReportDetailPage() {
   const { id } = useParams();
   const { entries } = useEntries();
-  const report = (entries.reports || []).find((item) => item.id === id);
+  const [report, setReport] = React.useState(() => (entries.reports || []).find((item) => item.id === id) || null);
+  const [loadError, setLoadError] = React.useState('');
 
-  if (!report) return <EmptyState title="Report not found." description="This report is not currently available in the session data." />;
+  React.useEffect(() => {
+    if (!report) getReport(id).then(setReport).catch((err) => setLoadError(err.message || 'Unable to load report.'));
+  }, [id]);
+
+  if (!report && !loadError) return <PageLoader title="Loading report" />;
+  if (!report) return <div className="page-content"><PageHeader title="Report details" /><div className="notice error">{loadError}</div></div>;
 
   return (
     <div className="page-content">
@@ -1893,7 +1964,10 @@ function ReportDetailPage() {
         </div>
 
         <div className="analysis-box">
-          <h4>Analysis output</h4>
+          <h4>Report analysis and extracted evidence</h4>
+          {report.analysis_result?.status === 'analysis_unavailable' && <div className="notice info">AI summary unavailable. Source text and any transcribed values are shown for clinician review.</div>}
+          {report.analysis_result?.summary && <p>{report.analysis_result.summary}</p>}
+          {report.analysis_result?.laboratory_values?.length > 0 && <table className="data-table"><thead><tr><th>Test</th><th>Value</th><th>Unit</th><th>Reported range</th><th>Comparison</th></tr></thead><tbody>{report.analysis_result.laboratory_values.map((item, index) => <tr key={`${report.id}-lab-${index}`}><td>{item.test_name}</td><td>{item.value}</td><td>{item.unit || 'Not provided'}</td><td>{item.reference_range || 'Not provided'}</td><td>{item.interpretation}</td></tr>)}</tbody></table>}
           <pre>{report.analysis_result ? JSON.stringify(report.analysis_result, null, 2) : 'No analysis has been returned yet.'}</pre>
         </div>
       </section>
@@ -1904,34 +1978,51 @@ function ReportDetailPage() {
 function ImagesPage() {
   const { session } = useAuth();
   const { entries, addEntry, updateEntries } = useEntries();
+  const [patients, setPatients] = React.useState([]);
+  const [selectedPatientId, setSelectedPatientId] = React.useState(localStorage.getItem(STORAGE_KEYS.patientId) || session.patientId || '');
   const [file, setFile] = React.useState(null);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
   const [status, setStatus] = React.useState('');
 
+  React.useEffect(() => {
+    if (normalizeRole(session.role) !== 'doctor') return;
+    listDoctorPatients().then((items) => {
+      setPatients(items || []);
+      if (!selectedPatientId && items?.[0]?.id) setSelectedPatientId(items[0].id);
+    }).catch((err) => setError(err.message || 'Unable to load assigned patients.'));
+  }, [session.role]);
+
   async function handleUpload(e) {
     e.preventDefault();
-    const patientId = localStorage.getItem(STORAGE_KEYS.patientId) || session.patientId || '';
+    const patientId = normalizeRole(session.role) === 'doctor' ? selectedPatientId : localStorage.getItem(STORAGE_KEYS.patientId) || session.patientId || '';
     if (!patientId || !file) {
       setError('Create a patient profile and choose a PNG or JPEG image.');
       return;
     }
 
+    let uploadedRecord = null;
     try {
       setLoading(true);
       setError('');
       setStatus('Uploading image');
       const uploaded = await uploadImage({ patientId, file });
+      uploadedRecord = uploaded;
       addEntry('images', uploaded);
       setStatus('Running AI model');
-      const analyzed = await analyzeImage(uploaded.id);
-      const analyzedRecord = analyzed.record || { ...uploaded, analysis_result: analyzed.analysis, analysis_status: analyzed.status };
+      const analysisJob = await analyzeImage(uploaded.id);
+      const analyzedRecord = await waitForAnalysis(getImage, uploaded.id, 'X-ray', analysisJob.job_id);
       updateEntries('images', (current) => [analyzedRecord, ...current.filter((item) => item.id !== uploaded.id)]);
       setStatus('Completed');
       setFile(null);
       e.target.reset();
     } catch (err) {
-      setStatus('Failed');
+      setStatus(err.analysisRecord?.analysis_status || (uploadedRecord ? 'Check status' : 'Failed'));
+      if (err.analysisRecord) {
+        updateEntries('images', (current) => [err.analysisRecord, ...current.filter((item) => item.id !== err.analysisRecord.id)]);
+      } else if (uploadedRecord) {
+        updateEntries('images', (current) => [uploadedRecord, ...current.filter((item) => item.id !== uploadedRecord.id)]);
+      }
       setError(err.message || 'X-ray analysis is temporarily unavailable.');
     } finally {
       setLoading(false);
@@ -1947,7 +2038,7 @@ function ImagesPage() {
           <form onSubmit={handleUpload} className="form-stack">
             <label>
               <span>Patient ID</span>
-              <input type="text" value={localStorage.getItem(STORAGE_KEYS.patientId) || ''} readOnly />
+              {normalizeRole(session.role) === 'doctor' ? <select value={selectedPatientId} onChange={(e) => setSelectedPatientId(e.target.value)} required><option value="">Select an assigned patient</option>{patients.map((patient) => <option key={patient.id} value={patient.id}>{patient.full_name || patient.record_number || patient.id}</option>)}</select> : <input type="text" value={localStorage.getItem(STORAGE_KEYS.patientId) || session.patientId || ''} readOnly />}
             </label>
             <label>
               <span>X-ray file</span>
@@ -1987,9 +2078,15 @@ function ImagesPage() {
 function ImageDetailPage() {
   const { id } = useParams();
   const { entries } = useEntries();
-  const image = (entries.images || []).find((item) => item.id === id);
+  const [image, setImage] = React.useState(() => (entries.images || []).find((item) => item.id === id) || null);
+  const [loadError, setLoadError] = React.useState('');
 
-  if (!image) return <EmptyState title="Image not found." description="This image is not available in the current session." />;
+  React.useEffect(() => {
+    if (!image) getImage(id).then(setImage).catch((err) => setLoadError(err.message || 'Unable to load image analysis.'));
+  }, [id]);
+
+  if (!image && !loadError) return <PageLoader title="Loading image analysis" />;
+  if (!image) return <div className="page-content"><PageHeader title="Image analysis" /><div className="notice error">{loadError}</div></div>;
 
   return (
     <div className="page-content">
@@ -2001,7 +2098,7 @@ function ImageDetailPage() {
           <div><span>Status</span><strong>{image.analysis_status || 'pending'}</strong></div>
         </div>
         <div className="analysis-box">
-          <h4>Prediction result</h4>
+          <h4>AI-assisted DenseNet-121 output (not a diagnosis)</h4>
           <pre>{image.analysis_result ? JSON.stringify(image.analysis_result, null, 2) : 'No image analysis has been returned yet.'}</pre>
         </div>
       </section>
@@ -2111,6 +2208,11 @@ function CaseDetailPage() {
           <div><span>Status</span><strong>{caseEntry.status || 'pending'}</strong></div>
           <div><span>Clinical summary</span><strong>{caseEntry.clinical_summary || 'Not yet generated'}</strong></div>
         </div>
+        {caseEntry.status === 'failed' && caseEntry.failure_reason && <div className="notice error">{caseEntry.failure_reason}</div>}
+        {caseEntry.workflow_status && <div className="analysis-box"><h4>Agent execution status</h4><div className="detail-list">{Object.entries(caseEntry.workflow_status).map(([agent, status]) => <div key={agent}><span>{agent.replaceAll('_', ' ')}</span><strong>{status}</strong></div>)}</div></div>}
+        <div className="analysis-box"><h4>Symptoms and extracted report findings</h4><pre>{JSON.stringify({ symptoms: caseEntry.symptoms, report_findings: caseEntry.report_findings }, null, 2)}</pre></div>
+        <div className="analysis-box"><h4>Image output and retrieved knowledge</h4><pre>{JSON.stringify({ image_findings: caseEntry.image_findings, rag_context: caseEntry.rag_context, supporting_evidence: caseEntry.supporting_evidence, uncertainties: caseEntry.uncertainties, next_steps: caseEntry.recommended_next_steps }, null, 2)}</pre></div>
+        <p className="soft-note">AI-assisted decision support only. These results are not a confirmed diagnosis and require qualified clinical review.</p>
       </section>
     </div>
   );
@@ -2121,7 +2223,7 @@ function AIAnalysisPage() {
   const { session } = useAuth();
   const role = normalizeRole(session.role);
   const [patients, setPatients] = React.useState([]);
-  const [form, setForm] = React.useState({ patient_id: localStorage.getItem(STORAGE_KEYS.patientId) || '', symptoms: '', report_id: '', image_id: '' });
+  const [form, setForm] = React.useState({ patient_id: localStorage.getItem(STORAGE_KEYS.patientId) || '', symptoms: '', symptom_duration: '', symptom_severity: '', medication_history: '', allergies: '', report_id: '', image_id: '', medical_history: '', clinical_observations: '' });
   const [notes, setNotes] = React.useState({ clinical_notes: '', recommendations: '', follow_up_date: '' });
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -2145,14 +2247,21 @@ function AIAnalysisPage() {
         symptoms: form.symptoms,
         report_id: form.report_id || null,
         image_id: form.image_id || null,
-        medical_history: '',
+        medical_history: form.medical_history,
+        clinical_observations: form.clinical_observations,
+        symptom_duration: form.symptom_duration,
+        symptom_severity: form.symptom_severity,
+        medication_history: form.medication_history,
+        allergies: form.allergies,
       });
-      setResult(response);
-      if (response.case_id) {
-        const savedCase = await getCase(response.case_id);
-        addEntry('cases', savedCase);
-      }
+      const savedCase = await waitForCase(response.case_id, response.job_id);
+      setResult(savedCase);
+      addEntry('cases', savedCase);
     } catch (err) {
+      if (err.caseRecord) {
+        setResult(err.caseRecord);
+        addEntry('cases', err.caseRecord);
+      }
       setError(err.message || 'Unable to complete the analysis.');
     } finally {
       setLoading(false);
@@ -2173,6 +2282,30 @@ function AIAnalysisPage() {
             <label>
               <span>Symptoms</span>
               <textarea rows={4} value={form.symptoms} onChange={(e) => setForm({ ...form, symptoms: e.target.value })} placeholder="Describe the patient symptoms" required />
+            </label>
+            <label>
+              <span>Symptom duration</span>
+              <input type="text" value={form.symptom_duration} onChange={(e) => setForm({ ...form, symptom_duration: e.target.value })} placeholder="For example, 3 days" />
+            </label>
+            <label>
+              <span>Symptom severity</span>
+              <input type="text" value={form.symptom_severity} onChange={(e) => setForm({ ...form, symptom_severity: e.target.value })} placeholder="Patient or clinician description" />
+            </label>
+            <label>
+              <span>Relevant medical history</span>
+              <textarea rows={3} value={form.medical_history} onChange={(e) => setForm({ ...form, medical_history: e.target.value })} placeholder="Relevant history for this review" />
+            </label>
+            <label>
+              <span>Medication history</span>
+              <textarea rows={2} value={form.medication_history} onChange={(e) => setForm({ ...form, medication_history: e.target.value })} />
+            </label>
+            <label>
+              <span>Allergies</span>
+              <textarea rows={2} value={form.allergies} onChange={(e) => setForm({ ...form, allergies: e.target.value })} />
+            </label>
+            <label>
+              <span>Clinical observations</span>
+              <textarea rows={3} value={form.clinical_observations} onChange={(e) => setForm({ ...form, clinical_observations: e.target.value })} placeholder="Doctor-entered observations" />
             </label>
             <label>
               <span>Report ID (optional)</span>

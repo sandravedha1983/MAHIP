@@ -18,11 +18,9 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
-# The script lives under backend/scripts, so the project root is one level above backend.
-PROJECT_ROOT = ROOT.parent
-
-SRC = PROJECT_ROOT / "data" / "knowledge"
-OUT = SRC / "index.json"
+KNOWLEDGE_DIR = ROOT / "data" / "knowledge"
+SRC = KNOWLEDGE_DIR / "source"
+OUT = KNOWLEDGE_DIR / "index.json"
 
 CHUNK_SIZE = 1200
 CHUNK_OVERLAP = 200
@@ -65,10 +63,9 @@ def chunk_text(text: str) -> list[str]:
     return chunks
 
 
-SRC.mkdir(
-    parents=True,
-    exist_ok=True,
-)
+SRC.mkdir(parents=True, exist_ok=True)
+registry_path = SRC / "sources.json"
+registry = json.loads(registry_path.read_text(encoding="utf-8")) if registry_path.exists() else {}
 
 documents = []
 
@@ -77,7 +74,7 @@ for path in sorted(SRC.iterdir()):
     if not path.is_file():
         continue
 
-    if path.name == "index.json":
+    if path.name in {"index.json", "sources.json", "README.txt"}:
         continue
 
     if path.suffix.lower() not in {
@@ -100,6 +97,14 @@ for path in sorted(SRC.iterdir()):
             "source": path.name,
             "chunk": number + 1,
             "text": chunk,
+            "provenance": registry.get(path.name, {
+                "title": path.stem.replace("_", " "),
+                "publisher": "Unverified local source",
+                "url": None,
+                "reviewed": None,
+                "accessed": None,
+                "license_notes": "Provenance not registered; do not treat as verified medical guidance.",
+            }),
         })
 
 

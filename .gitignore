@@ -8,6 +8,7 @@ __pycache__/
 *.pyc
 *.pt
 *.pth
+!backend/models/checkpoints/xray_model.pt
 node_modules/
 frontend/dist/
 backend/datasets/

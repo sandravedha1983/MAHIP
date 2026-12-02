@@ -10,4 +10,5 @@ uploads/
 tmp/
 *.pt
 *.pth
+!models/checkpoints/xray_model.pt
 *.onnx

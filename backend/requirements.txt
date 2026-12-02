@@ -7,6 +7,8 @@ email-validator
 python-multipart
 python-dotenv
 pypdf
+pypdfium2
+pytesseract
 pillow
 numpy
 pandas
@@ -14,6 +16,6 @@ scikit-learn
 torch
 torchvision
 langgraph
-openai
+google-genai
 pytest
 httpx

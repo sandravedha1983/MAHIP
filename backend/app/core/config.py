@@ -1,6 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,9 +16,13 @@ class Settings(BaseSettings):
     supabase_publishable_key: str
     supabase_server_key: str
 
-    llm_provider: str = "mock"
-    openai_api_key: str | None = None
-    openai_model: str | None = None
+    llm_provider: Literal["gemini"] = "gemini"
+    gemini_api_key: str | None = None
+    gemini_model: str | None = None
+    gemini_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    # Gemini free-tier content may be used to improve Google's products.
+    # Keep clinical inputs blocked until the organization approves that use.
+    gemini_allow_medical_data: bool = False
 
     reports_bucket: str = "medical-reports"
     images_bucket: str = "medical-images"
@@ -32,6 +38,10 @@ class Settings(BaseSettings):
     @property
     def resolved_rag_index_path(self) -> Path:
         return (self.project_root / self.rag_index_path).resolve() if not Path(self.rag_index_path).is_absolute() else Path(self.rag_index_path)
+
+    @property
+    def gemini_configured(self) -> bool:
+        return bool(self.gemini_api_key and self.gemini_model and self.llm_provider == "gemini")
 
     model_config = SettingsConfigDict(
         env_file=".env",

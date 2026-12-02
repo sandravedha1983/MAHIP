@@ -1,0 +1,8 @@
+Laboratory reference intervals are specific to the laboratory method and
+can vary by the population and other factors. Compare a result with the
+reference interval printed on that same report; MAHIP must not substitute a
+generic interval. A value outside the printed interval does not by itself
+establish a health problem, and a value inside it does not rule one out.
+Interpret results with symptoms, history, medicines, examination, and
+clinician review. Preserve the source units and report any missing or
+unreadable interval as unknown.

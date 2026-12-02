@@ -8,8 +8,8 @@ class XRayModel:
     def __init__(self):
         settings = get_settings()
 
-        self.model_path = Path(settings.xray_model_path)
-        self.classes_path = Path(settings.xray_classes_path)
+        self.model_path = self._resolve_path(settings.xray_model_path, settings.project_root)
+        self.classes_path = self._resolve_path(settings.xray_classes_path, settings.project_root)
 
         # Keep the API lightweight at startup. PyTorch is loaded only when an
         # image-analysis request actually needs the X-ray model.
@@ -18,6 +18,13 @@ class XRayModel:
         self.classes = []
         self.transform = None
         self._torch = None
+        self.image_size = None
+        self.model_version = "local-checkpoint"
+
+    @staticmethod
+    def _resolve_path(path: str, project_root: Path) -> Path:
+        candidate = Path(path)
+        return candidate if candidate.is_absolute() else (project_root / candidate).resolve()
 
     def _load(self):
         if self.model is not None:
@@ -29,15 +36,6 @@ class XRayModel:
 
         self._torch = torch
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.transform = transforms.Compose([
-            transforms.Resize((224, 224)),
-            transforms.ToTensor(),
-            transforms.Normalize(
-                [0.485, 0.456, 0.406],
-                [0.229, 0.224, 0.225],
-            ),
-        ])
-
         if not self.model_path.exists():
             raise FileNotFoundError(
                 f"X-ray model not found: {self.model_path}"
@@ -51,17 +49,32 @@ class XRayModel:
         self.classes = json.loads(
             self.classes_path.read_text(encoding="utf-8")
         )
+        if not isinstance(self.classes, list) or not self.classes or not all(isinstance(name, str) for name in self.classes):
+            raise ValueError("X-ray classes file must contain a non-empty list of class names.")
+
+        checkpoint = torch.load(
+            self.model_path,
+            map_location="cpu",
+            weights_only=True,
+        )
+        checkpoint_classes = checkpoint.get("classes") if isinstance(checkpoint, dict) else None
+        if checkpoint_classes is not None and checkpoint_classes != self.classes:
+            raise ValueError("The X-ray checkpoint labels do not match classes.json.")
+        image_size = checkpoint.get("image_size", 224) if isinstance(checkpoint, dict) else 224
+        if not isinstance(image_size, int) or not 32 <= image_size <= 1024:
+            raise ValueError("The X-ray checkpoint contains an invalid input image size.")
+        self.image_size = image_size
+        self.transform = transforms.Compose([
+            transforms.Resize((self.image_size, self.image_size)),
+            transforms.ToTensor(),
+            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+        ])
 
         model = models.densenet121(weights=None)
 
         model.classifier = nn.Linear(
             model.classifier.in_features,
             len(self.classes),
-        )
-
-        checkpoint = torch.load(
-            self.model_path,
-            map_location=self.device,
         )
 
         if isinstance(checkpoint, dict) and "model_state" in checkpoint:
@@ -78,10 +91,13 @@ class XRayModel:
     def predict(self, local_path: str) -> dict:
         self._load()
 
-        from PIL import Image
+        from PIL import Image, ImageOps
         torch = self._torch
 
-        image = Image.open(local_path).convert("RGB")
+        try:
+            image = ImageOps.exif_transpose(Image.open(local_path)).convert("RGB")
+        except Exception as exc:
+            raise ValueError("The stored X-ray is not a valid PNG or JPEG image.") from exc
         tensor = self.transform(image).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
@@ -102,6 +118,11 @@ class XRayModel:
             "confidence": round(confidence_value, 4),
             "probabilities": probabilities_dict,
             "model_status": "available",
+            "model_architecture": "DenseNet-121",
+            "model_version": self.model_version,
+            "input_size": self.image_size,
+            "training_data_provenance": "Not established from the checkpoint metadata available in this repository.",
+            "clinical_note": "Binary NORMAL/PNEUMONIA research classifier only; not a radiology report, diagnosis, or screen for other chest diseases. Scores are not clinically calibrated.",
         }
 
 

@@ -20,3 +20,7 @@ export function analyzeReport(reportId) {
     requireAuth: true,
   });
 }
+
+export function getReport(reportId) {
+  return apiRequest(`/reports/${reportId}`, { requireAuth: true });
+}

@@ -50,6 +50,13 @@ existing registered record through `POST /doctor-patients/link`; both require
 an approved doctor profile and are enforced again on every history/consultation
 request.
 
+Apply `supabase/migrations/20261202_workflow_analysis.sql` and then
+`supabase/migrations/20261203_durable_analysis_jobs.sql` for persisted workflow
+results and durable medical analysis processing. The queue migration creates
+service-role-only RPCs; authenticated users read job status through the FastAPI
+endpoint, which checks patient access. Existing Supabase projects must apply
+both migrations before using the new analysis endpoints.
+
 Create private Storage buckets:
 - `medical-reports`
 - `medical-images`
@@ -81,9 +88,11 @@ Edit `.env`:
 SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY
 SUPABASE_SERVER_KEY=YOUR_SERVER_SECRET_OR_SERVICE_ROLE_KEY
-LLM_PROVIDER=mock
-OPENAI_API_KEY=
-OPENAI_MODEL=
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=
+GEMINI_MODEL=
+GEMINI_TIMEOUT_SECONDS=30
+GEMINI_ALLOW_MEDICAL_DATA=false
 CORS_ORIGINS=http://localhost:5173,https://mahip-frontend.vercel.app
 ```
 
@@ -91,13 +100,23 @@ CORS_ORIGINS=http://localhost:5173,https://mahip-frontend.vercel.app
 Vercel deployment origin (and any required preview origin); do not use `*` with
 credentials enabled.
 
-`LLM_PROVIDER=mock` lets the backend run without an LLM key. For real LLM output, set `LLM_PROVIDER=openai` and provide an API key/model.
+The only supported LLM provider is the Gemini Developer API. Set `GEMINI_API_KEY` and `GEMINI_MODEL` from Google AI Studio; model names are not hardcoded. Use a model whose Standard tier is marked free for your project and do not attach billing. Gemini's free tier may use submitted content to improve Google's products. Keep `GEMINI_ALLOW_MEDICAL_DATA=false` until privacy, retention, compliance, and Google data-use terms have been reviewed. With the default false value, clinical agent calls fail closed and return an explicit unavailable status instead of sending medical content. Set it to `true` only after that review. Never put the key in frontend or Vercel variables.
 
 Run:
 
 ```bash
 uvicorn app.main:app --reload
 ```
+
+In Render, create a second **Background Worker** service with the same backend
+root directory, environment variables, and Python dependencies. Set its start
+command to `python -m app.worker`. The web service remains
+`uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Queue rows and retry state
+live in Supabase Postgres, so Redis is not required. The worker needs network
+access to Supabase and the same private storage buckets. A separate Render
+worker is an additional billed service; its exact cost depends on the selected
+instance and current Render plan. Do not deploy analysis endpoints as the only
+worker: they return queued jobs and require the worker to consume them.
 
 Open:
 - http://127.0.0.1:8000

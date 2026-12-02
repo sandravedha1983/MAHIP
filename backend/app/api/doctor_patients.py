@@ -135,12 +135,7 @@ def patient_history(patient_id: UUID, user: CurrentUser = Depends(get_current_us
     consultations = supabase.table("clinical_consultations").select("*").eq("patient_id", str(patient_id)).eq("doctor_id", doctor["id"]).order("created_at", desc=True).execute().data or []
     reports = supabase.table("medical_reports").select("*").eq("patient_id", str(patient_id)).order("uploaded_at", desc=True).execute().data or []
     images = supabase.table("medical_images").select("*").eq("patient_id", str(patient_id)).order("uploaded_at", desc=True).execute().data or []
-    case_ids = [item.get("case_id") for item in consultations if item.get("case_id")]
-    cases = []
-    for case_id in case_ids:
-        row = _one(supabase.table("cases").select("*").eq("id", case_id).maybe_single().execute().data)
-        if row:
-            cases.append(row)
+    cases = supabase.table("cases").select("*").eq("patient_id", str(patient_id)).order("created_at", desc=True).execute().data or []
     return {"patient": patient, "consultations": consultations, "reports": reports, "images": images, "cases": cases}
 
 

@@ -20,3 +20,7 @@ export function analyzeImage(imageId) {
     requireAuth: true,
   });
 }
+
+export function getImage(imageId) {
+  return apiRequest(`/images/${imageId}`, { requireAuth: true });
+}

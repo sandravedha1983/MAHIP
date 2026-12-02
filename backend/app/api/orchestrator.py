@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -6,12 +7,42 @@ from app.agents.orchestrator import run_case
 from app.db.supabase import supabase
 from app.schemas.case import OrchestratorRequest
 from app.core.security import CurrentUser, get_current_user, require_patient_access, require_role
+from app.services.analysis_jobs import enqueue_analysis_job
 
 router = APIRouter(prefix="/orchestrator", tags=["Multi-Agent Orchestrator"])
+logger = logging.getLogger(__name__)
 
 
-@router.post("/analyze")
-def analyze(payload: OrchestratorRequest, user: CurrentUser = Depends(get_current_user)):
+def _run_case_background(case_id: str, payload: OrchestratorRequest) -> bool:
+    try:
+        run_case(
+            case_id=case_id,
+            patient_id=payload.patient_id,
+            symptoms_text=payload.symptoms,
+            report_id=payload.report_id,
+            image_id=payload.image_id,
+            medical_history=payload.medical_history,
+            clinical_observations=payload.clinical_observations,
+            symptom_duration=payload.symptom_duration,
+            symptom_severity=payload.symptom_severity,
+            medication_history=payload.medication_history,
+            allergies=payload.allergies,
+        )
+        return True
+    except Exception as exc:
+        supabase.table("cases").update({
+            "status": "failed",
+            "failure_reason": "Clinical analysis failed. Retry or contact support.",
+        }).eq("id", case_id).execute()
+        logger.error("Clinical orchestrator failed (%s).", type(exc).__name__)
+        return False
+
+
+@router.post("/analyze", status_code=202)
+def analyze(
+    payload: OrchestratorRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
     try:
         require_patient_access(user, UUID(payload.patient_id))
     except ValueError as exc:
@@ -41,13 +72,13 @@ def analyze(payload: OrchestratorRequest, user: CurrentUser = Depends(get_curren
         raise HTTPException(status_code=400, detail="Unable to create analysis case.")
     created = created_result.data[0]
 
-    return run_case(
-        case_id=created["id"],
-        patient_id=payload.patient_id,
-        symptoms_text=payload.symptoms,
-        report_id=payload.report_id,
-        image_id=payload.image_id,
-    )
+    try:
+        job = enqueue_analysis_job("orchestrator", created["id"], payload.patient_id, payload.model_dump(mode="json"))
+    except Exception as exc:
+        supabase.table("cases").update({"status": "failed", "failure_reason": "The analysis job could not be queued."}).eq("id", created["id"]).execute()
+        logger.error("Unable to enqueue clinical workflow (%s).", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Clinical analysis could not be queued. Please retry.") from exc
+    return {"case_id": created["id"], "job_id": job["id"], "patient_id": payload.patient_id, "status": job["status"]}
 
 
 def _doctor_id(user: CurrentUser) -> str:

@@ -3,6 +3,28 @@
     "id": "chest_xray_reference_1",
     "source": "chest_xray_reference.txt",
     "chunk": 1,
-    "text": "Chest X-ray Research Reference\n\nChest radiography is an imaging examination commonly used to evaluate structures within the chest.\n\nRadiology reports may describe findings such as lung opacity, consolidation, pleural effusion, pneumothorax, or other abnormalities.\n\nChest X-ray findings should be interpreted together with the patient's clinical history, symptoms, physical examination, and other relevant investigations.\n\nPneumonia may be associated with imaging findings such as lung opacity or consolidation. However, an imaging finding alone does not establish a definitive diagnosis.\n\nAI-based chest X-ray classification can provide research-oriented decision support, but predictions may include false-positive and false-negative results.\n\nAI-generated image classifications should be reviewed by a qualified healthcare professional and should not be treated as a definitive medical diagnosis."
+    "text": "Chest radiography is used to evaluate the lungs, heart, and chest wall. A\nchest X-ray has limitations and cannot rule out every chest condition. A\nradiologist is the imaging specialist who interprets the examination; a\nmachine-learning score is not a radiology report and must not be treated as\na diagnosis. For additional evaluation, the treating clinician determines\nwhether further imaging is needed.",
+    "provenance": {
+      "title": "Chest X-ray (Radiography)",
+      "publisher": "RadiologyInfo.org; American College of Radiology and Radiological Society of North America",
+      "url": "https://www.radiologyinfo.org/en/info/chestrad",
+      "reviewed": "2024-09-27",
+      "accessed": "2026-12-02",
+      "license_notes": "Copyrighted educational source; this file is a short paraphrase with attribution and link, not a reproduced copy."
+    }
+  },
+  {
+    "id": "laboratory_results_reference_1",
+    "source": "laboratory_results_reference.txt",
+    "chunk": 1,
+    "text": "Laboratory reference intervals are specific to the laboratory method and\ncan vary by the population and other factors. Compare a result with the\nreference interval printed on that same report; MAHIP must not substitute a\ngeneric interval. A value outside the printed interval does not by itself\nestablish a health problem, and a value inside it does not rule one out.\nInterpret results with symptoms, history, medicines, examination, and\nclinician review. Preserve the source units and report any missing or\nunreadable interval as unknown.",
+    "provenance": {
+      "title": "How to Understand Your Lab Results",
+      "publisher": "MedlinePlus, U.S. National Library of Medicine / National Institutes of Health",
+      "url": "https://medlineplus.gov/lab-tests/how-to-understand-your-lab-results/",
+      "reviewed": "2025-09-04",
+      "accessed": "2026-12-02",
+      "license_notes": "Short paraphrase of public health education; link to source for full information."
+    }
   }
 ]

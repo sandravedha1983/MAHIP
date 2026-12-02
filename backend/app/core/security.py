@@ -50,12 +50,10 @@ def get_current_user(authorization: str | None = Header(default=None)) -> Curren
             .execute()
         )
     except Exception as exc:
-        logger.exception("Unable to resolve authenticated profile")
+        logger.error("Unable to resolve authenticated profile (%s).", type(exc).__name__)
         raise HTTPException(status_code=500, detail="Unable to resolve authenticated profile.") from exc
 
     profile = _as_row(getattr(result, "data", None))
-    print("AUTH USER ID:", str(profile_id))
-    print("PROFILE:", profile)
     if not profile:
         raise HTTPException(status_code=403, detail="An active MAHIP profile is required.")
 
@@ -94,7 +92,7 @@ def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
             ).data
         )
     except Exception as exc:
-        logger.exception("Unable to validate patient access")
+        logger.error("Unable to validate patient access (%s).", type(exc).__name__)
         raise HTTPException(status_code=500, detail="Unable to validate patient access.") from exc
 
     if not patient:
@@ -146,7 +144,7 @@ def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
                 if relationships:
                     return patient
         except Exception as exc:
-            logger.exception("Unable to validate doctor patient assignment")
+            logger.error("Unable to validate doctor patient assignment (%s).", type(exc).__name__)
             raise HTTPException(status_code=500, detail="Unable to validate patient access.") from exc
 
     raise HTTPException(status_code=403, detail="You are not authorized to access this patient.")

@@ -15,6 +15,10 @@ class OrchestratorRequest(BaseModel):
     consultation_id: str | None = None
     medical_history: str = ""
     clinical_observations: str = ""
+    symptom_duration: str = ""
+    symptom_severity: str = ""
+    medication_history: str = ""
+    allergies: str = ""
 
 
 class CaseResponse(BaseModel):

@@ -88,6 +88,7 @@ create table public.medical_images (
     prediction jsonb,
     confidence numeric(6,5) check (confidence is null or (confidence >= 0 and confidence <= 1)),
     findings text,
+    analysis_result jsonb,
     analysis_status text not null default 'pending'
         check (analysis_status in ('pending','processing','completed','failed')),
     uploaded_at timestamptz not null default now(),
@@ -108,9 +109,11 @@ create table public.cases (
     risk_indicators jsonb,
     recommended_next_steps jsonb,
     clinical_summary text,
+    failure_reason text,
+    workflow_status jsonb not null default '{}'::jsonb,
     urgency_level text check (urgency_level in ('low','moderate','high','emergency')),
     status text not null default 'open'
-        check (status in ('open','processing','reviewed','closed')),
+        check (status in ('open','processing','reviewed','closed','failed')),
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
@@ -128,6 +131,29 @@ create table public.agent_logs (
     error_message text,
     created_at timestamptz not null default now()
 );
+
+-- Durable job records are also installed by migration
+-- 20261203_durable_analysis_jobs.sql, which defines service-role queue RPCs.
+create table if not exists public.analysis_jobs (
+    id uuid primary key default gen_random_uuid(),
+    job_type text not null check (job_type in ('report', 'image', 'orchestrator')),
+    target_id uuid not null,
+    patient_id uuid not null references public.patients(id) on delete cascade,
+    payload jsonb not null default '{}'::jsonb,
+    status text not null default 'queued' check (status in ('queued', 'processing', 'completed', 'failed')),
+    progress jsonb not null default '{"stage":"queued"}'::jsonb,
+    attempts integer not null default 0 check (attempts >= 0),
+    max_attempts integer not null default 3 check (max_attempts > 0),
+    available_at timestamptz not null default now(),
+    locked_at timestamptz,
+    last_error text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    unique (job_type, target_id)
+);
+alter table public.analysis_jobs enable row level security;
+revoke all on public.analysis_jobs from anon, authenticated;
+grant all on public.analysis_jobs to service_role;
 
 create index idx_patients_profile_id on public.patients(profile_id);
 create index idx_doctors_specialization on public.doctors(specialization);
