@@ -59,10 +59,11 @@ async def upload_image(
         raise HTTPException(status_code=413, detail="Medical images must be 10 MB or smaller.")
 
     path = upload_file(
-        settings.images_bucket,
-        patient_id,
-        file.filename or "xray.png",
-        content,
+    settings.images_bucket,
+    patient_id,
+    file.filename or "xray.png",
+    content,
+    file.content_type,
     )
 
     doctor_id = get_approved_doctor_id(user)
