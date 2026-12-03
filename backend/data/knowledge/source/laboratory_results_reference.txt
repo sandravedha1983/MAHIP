@@ -6,3 +6,10 @@ establish a health problem, and a value inside it does not rule one out.
 Interpret results with symptoms, history, medicines, examination, and
 clinician review. Preserve the source units and report any missing or
 unreadable interval as unknown.
+
+Topic index for retrieval: thyroid laboratory reports commonly contain TSH,
+T3, T4, Free T3 and Free T4 results. Liver function reports may contain ALT
+and AST. Anaemia-related laboratory discussions may mention haemoglobin,
+hemoglobin, MCV and MCH. These topic labels are retrieval aids only; MAHIP
+does not infer a condition from a single result and must use the interval
+printed on the source report.

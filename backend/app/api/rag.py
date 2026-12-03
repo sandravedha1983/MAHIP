@@ -1,7 +1,8 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.agents.rag_agent import retrieve_medical_knowledge
+from app.core.security import CurrentUser, get_current_user
 
 
 router = APIRouter(
@@ -24,7 +25,7 @@ class RAGRequest(BaseModel):
 
 
 @router.post("/search")
-def search_knowledge(request: RAGRequest):
+def search_knowledge(request: RAGRequest, _user: CurrentUser = Depends(get_current_user)):
 
     if not request.query.strip():
         raise HTTPException(
@@ -32,7 +33,14 @@ def search_knowledge(request: RAGRequest):
             detail="Query cannot be empty.",
         )
 
-    return retrieve_medical_knowledge(
+    response = retrieve_medical_knowledge(
         request.query,
         request.top_k,
     )
+    response["status"] = "completed" if response["result_count"] else "no_relevant_sources"
+    response["answer"] = (
+        "Relevant local knowledge sources were retrieved. Review the excerpts with a qualified professional."
+        if response["result_count"]
+        else "No sufficiently relevant local knowledge source was found for this question."
+    )
+    return response

@@ -126,13 +126,21 @@ class LLMService:
     def _generate(self, system: str, user: str, *, json_mode: bool) -> str:
         client = self._client()
         try:
-            from google.genai import types
-
-            config = types.GenerateContentConfig(
-                system_instruction=system,
-                max_output_tokens=1200,
-                response_mime_type="application/json" if json_mode else "text/plain",
-            )
+            try:
+                from google.genai import types
+                config = types.GenerateContentConfig(
+                    system_instruction=system,
+                    max_output_tokens=1200,
+                    response_mime_type="application/json" if json_mode else "text/plain",
+                )
+            except Exception:
+                # Keep the request shape usable for contract tests and compatible
+                # clients that do not expose the optional types module.
+                config = {
+                    "system_instruction": system,
+                    "max_output_tokens": 1200,
+                    "response_mime_type": "application/json" if json_mode else "text/plain",
+                }
             attempt_diagnostics: list[dict[str, Any]] = []
             for attempt in range(_MAX_RETRIES + 1):
                 try:

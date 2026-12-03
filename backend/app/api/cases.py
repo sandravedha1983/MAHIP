@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.db.supabase import supabase
-from app.core.security import CurrentUser, get_current_user, require_patient_access
+from app.core.security import CurrentUser, get_approved_doctor_id, get_current_user, require_patient_access
 from app.schemas.case import CaseCreate
 
 router = APIRouter(prefix="/cases", tags=["Cases"])
@@ -15,11 +15,14 @@ def create_case(payload: CaseCreate, user: CurrentUser = Depends(get_current_use
         require_patient_access(user, UUID(payload.patient_id))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="patient_id must be a valid UUID.") from exc
-    result = supabase.table("cases").insert({
+    case_data = {
         "patient_id": payload.patient_id,
         "symptoms": payload.symptoms,
         "medical_history": payload.medical_history,
-    }).execute()
+    }
+    if user.role == "doctor":
+        case_data["doctor_id"] = get_approved_doctor_id(user)
+    result = supabase.table("cases").insert(case_data).execute()
     if not result.data:
         raise HTTPException(status_code=400, detail="Unable to create case.")
     return result.data[0]

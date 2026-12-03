@@ -15,16 +15,15 @@ from pypdf import PdfReader
 MAX_OCR_PAGES = 20
 OCR_IMAGE_SCALE = 2
 _NUMBER = r"[<>≤≥]?\s*-?\d+(?:[.,]\d+)?"
-_RESULT_LINE = re.compile(
-    rf"^\s*(?P<name>[A-Za-z][A-Za-z0-9 ()/.,+'_-]{{1,60}}?)\s{{1,}}"
-    rf"(?P<value>{_NUMBER})\s*(?P<unit>[A-Za-z0-9%µμ][A-Za-z0-9%µμ/^.*_-]*)?"
-    rf"(?:\s+(?:ref(?:erence)?(?:\s+range)?\s*:?\s*)?"
-    rf"(?P<low>-?\d+(?:[.,]\d+)?)\s*(?:-|–|—|to)\s*"
-    rf"(?P<high>-?\d+(?:[.,]\d+)?)(?:\s*[A-Za-z%µμ][A-Za-z0-9%µμ/^.*_-]*)?)?"
-    rf"(?:\s+(?P<flag>H|L|HIGH|LOW|ABNORMAL|NORMAL))?\s*$",
+_NUMBER_TOKEN = r"[<>≤≥]?-?\d[\d,]*(?:[.]\d+)?"
+_REFERENCE_RANGE = re.compile(
+    rf"(?:reference\s+(?:interval|range)|ref(?:erence)?\s+range)\s*:?\s*"
+    rf"(?P<low>{_NUMBER_TOKEN})\s*(?:-|–|—|to|�)\s*"
+    rf"(?P<high>{_NUMBER_TOKEN})",
     re.IGNORECASE,
 )
-_PAGE_MARKER = re.compile(r"^---\s*page\s+\d+\s*---$", re.IGNORECASE)
+_FLAG = re.compile(r"(?:flag|status)\s*:?\s*(?P<flag>H|L|HIGH|LOW|ABNORMAL|NORMAL)\b", re.IGNORECASE)
+_PAGE_MARKER = re.compile(r"^(?:---\s*)?page\s+\d+(?:\s*---)?$", re.IGNORECASE)
 
 
 def _ocr_image(image: Image.Image) -> str:
@@ -125,37 +124,179 @@ def extract_report_text(content: bytes, content_type: str) -> str:
 
 def _decimal(value: str) -> Decimal | None:
     try:
-        return Decimal(value.replace(",", ".").replace(" ", ""))
+        normalized = value.replace(" ", "")
+        if "," in normalized and "." in normalized:
+            normalized = normalized.replace(",", "")
+        elif "," in normalized:
+            whole, fraction = normalized.rsplit(",", 1)
+            normalized = (
+                whole.replace(",", "") + fraction
+                if len(fraction) == 3 and whole.replace(",", "").isdigit()
+                else whole.replace(",", "") + "." + fraction
+            )
+        return Decimal(normalized)
     except (InvalidOperation, AttributeError):
         return None
 
 
 def extract_lab_values(text: str) -> dict:
-    """Parse simple tabular rows and retain their exact source line/value.
-
-    Rows that do not match an unambiguous value pattern are surfaced as
-    unparsed measurement lines for clinician review instead of guessed.
-    """
+    """Parse row-wise and column-wise lab tables without inventing values."""
     parsed = []
     unparsed = []
-    for source_line in (line.strip() for line in text.splitlines() if line.strip()):
-        if re.match(r"^ref(?:erence)?(?:\s+range)?\b", source_line, re.IGNORECASE):
+    column_line_indexes = set()
+    source_lines = []
+    page_number = None
+    for raw_line in text.splitlines():
+        source_line = raw_line.strip()
+        if not source_line:
             continue
+        page_match = re.match(r"^(?:---\s*)?page\s+(\d+)(?:\s*---)?$", source_line, re.IGNORECASE)
+        if page_match:
+            page_number = int(page_match.group(1))
+        source_lines.append((source_line, page_number))
+
+    # pypdf can expose bordered tables as vertical columns. Reconstruct only
+    # complete Test/Result/Unit/Reference interval groups, with an optional
+    # Flag column. A malformed group is retained as one unparsed row.
+    for index, (header, table_page) in enumerate(source_lines):
+        if header.casefold() != "test":
+            continue
+        column_headers = [line.casefold() for line, _page in source_lines[index:index + 5]]
+        if column_headers[:5] == ["test", "result", "unit", "reference interval", "flag"]:
+            column_width = 5
+        elif column_headers[:4] == ["test", "result", "unit", "reference interval"]:
+            column_width = 4
+        else:
+            continue
+        cursor = index + column_width
+        while cursor + column_width - 1 < len(source_lines):
+            test_name, test_page = source_lines[cursor]
+            value, value_page = source_lines[cursor + 1]
+            unit, unit_page = source_lines[cursor + 2]
+            reference, reference_page = source_lines[cursor + 3]
+            flag, flag_page = source_lines[cursor + 4] if column_width == 5 else ("", None)
+            if not re.match(r"^[A-Za-z][A-Za-z0-9 ()/.,+'_-]{0,60}$", test_name):
+                break
+            if not re.fullmatch(_NUMBER_TOKEN, value):
+                break
+            reference_match = re.fullmatch(
+                rf"(?P<low>{_NUMBER_TOKEN})\s*(?:-|–|—|to|�)\s*(?P<high>{_NUMBER_TOKEN})",
+                reference,
+            )
+            if not reference_match:
+                unparsed.append({
+                    "source_line": " | ".join((test_name, value, unit, reference, flag)).strip(" |"),
+                    "page": next((page for page in (test_page, value_page, unit_page, reference_page) if page is not None), None),
+                })
+                column_line_indexes.update(range(cursor, cursor + column_width))
+                cursor += column_width
+                continue
+            if flag.upper() not in {"", "H", "L", "HIGH", "LOW", "ABNORMAL", "NORMAL", "�", "-", "–", "—"}:
+                break
+            low = reference_match.group("low")
+            high = reference_match.group("high")
+            normalized_flag = "" if flag in {"�", "-", "–", "—"} else flag.upper()
+            value_decimal = _decimal(value)
+            low_decimal = _decimal(low)
+            high_decimal = _decimal(high)
+            interpretation = "unknown"
+            if normalized_flag in {"H", "HIGH"}:
+                interpretation = "high"
+            elif normalized_flag in {"L", "LOW"}:
+                interpretation = "low"
+            elif normalized_flag == "NORMAL":
+                interpretation = "within_reported_range"
+            elif value_decimal is not None and low_decimal is not None and high_decimal is not None:
+                interpretation = "within_reported_range" if low_decimal <= value_decimal <= high_decimal else ("low" if value_decimal < low_decimal else "high")
+            parsed.append({
+                "test_name": test_name,
+                "value": value,
+                "unit": unit or None,
+                "reference_range": f"{low} - {high}",
+                "interpretation": interpretation,
+                "source_line": " | ".join((test_name, value, unit, reference, flag)),
+                "source_lines": [test_name, value, unit, reference, flag],
+                "page": next((page for page in (test_page, value_page, unit_page, reference_page, flag_page, table_page) if page is not None), None),
+                "uncertainty": None if normalized_flag or reference else "No reference range or explicit flag was present on this row.",
+            })
+            column_line_indexes.update(range(cursor, cursor + column_width))
+            cursor += column_width
+
+    for line_index, (source_line, page_number) in enumerate(source_lines):
         if _PAGE_MARKER.match(source_line):
             continue
-        match = _RESULT_LINE.match(source_line)
-        if not match or not any(char.isdigit() for char in source_line):
+        if line_index in column_line_indexes:
             continue
-        groups = match.groupdict()
-        reference_range = None
-        if groups["low"] is not None and groups["high"] is not None:
-            reference_range = f"{groups['low']} - {groups['high']}"
+        if re.match(
+            r"^(?:patient\b|report\s+id\b|collection\s+date\b|report\s+date\b|"
+            r"age\b|ordering\s+clinician\b|specimen\b|status\b|important:\b|end\s+of\s+)",
+            source_line,
+            re.IGNORECASE,
+        ):
+            continue
+        if not any(char.isdigit() for char in source_line):
+            continue
 
-        flag = (groups["flag"] or "").upper()
+        value_match = next(
+            (
+                candidate
+                for candidate in re.finditer(_NUMBER_TOKEN, source_line)
+                if (
+                    source_line[:candidate.start()].rstrip().endswith(":")
+                    or (
+                        candidate.start() > 0
+                        and source_line[candidate.start() - 1].isspace()
+                    )
+                )
+                and not re.match(r"-\s*[A-Za-z]", source_line[candidate.end():])
+            ),
+            None,
+        )
+        if not value_match:
+            continue
+        raw_name_part = source_line[:value_match.start()]
+        # Metadata such as SYN-1001 and report dates must not become lab rows.
+        if not raw_name_part or not (
+            raw_name_part.rstrip().endswith(":")
+            or raw_name_part[-1].isspace()
+        ):
+            continue
+        name = raw_name_part.rstrip(': ').strip()
+        if not name or not name[0].isalpha():
+            continue
+
+        value = value_match.group(0).strip()
+        remainder = source_line[value_match.end():]
+        range_match = _REFERENCE_RANGE.search(remainder)
+        flag_match = _FLAG.search(remainder)
+        reference_range = None
+        low = high = None
+        if range_match:
+            low = range_match.group("low").strip()
+            high = range_match.group("high").strip()
+            reference_range = f"{low} - {high}"
+        else:
+            inline_range = re.search(
+                rf"(?P<low>{_NUMBER_TOKEN})\s*(?:-|–|—|to|�)\s*(?P<high>{_NUMBER_TOKEN})",
+                remainder,
+                re.IGNORECASE,
+            )
+            if inline_range:
+                range_match = inline_range
+                low = inline_range.group("low").strip()
+                high = inline_range.group("high").strip()
+                reference_range = f"{low} - {high}"
+
+        unit_end = len(remainder)
+        for match_end in (range_match.start() if range_match else None, flag_match.start() if flag_match else None):
+            if match_end is not None:
+                unit_end = min(unit_end, match_end)
+        unit = remainder[:unit_end].strip(" \t:,-") or None
+        flag = (flag_match.group("flag") if flag_match else "").upper()
         interpretation = "unknown"
-        value_decimal = _decimal(groups["value"])
-        low_decimal = _decimal(groups["low"]) if groups["low"] else None
-        high_decimal = _decimal(groups["high"]) if groups["high"] else None
+        value_decimal = _decimal(value)
+        low_decimal = _decimal(low) if low else None
+        high_decimal = _decimal(high) if high else None
         if flag in {"H", "HIGH"}:
             interpretation = "high"
         elif flag in {"L", "LOW"}:
@@ -171,20 +312,34 @@ def extract_lab_values(text: str) -> dict:
                 interpretation = "within_reported_range"
 
         parsed.append({
-            "test_name": groups["name"].strip(),
-            "value": groups["value"].strip(),
-            "unit": groups["unit"],
+            "test_name": name,
+            "value": value,
+            "unit": unit,
             "reference_range": reference_range,
             "interpretation": interpretation,
             "source_line": source_line,
+            "page": page_number,
             "uncertainty": None if reference_range or flag else "No reference range or explicit flag was present on this row.",
         })
 
-    for source_line in (line.strip() for line in text.splitlines() if line.strip()):
-        if any(char.isdigit() for char in source_line) and not any(
-            value["source_line"] == source_line for value in parsed
+    parsed_source_lines = {value["source_line"] for value in parsed}
+    for line_index, (source_line, page_number) in enumerate(source_lines):
+        if line_index in column_line_indexes:
+            continue
+        if (
+            _PAGE_MARKER.match(source_line)
+            or re.match(
+                r"^(?:patient\b|patient\s+name|patient\s+id|age(?:\s*/\s*gender|\s+\d+\s+years?\s*/)|\d+\s+years?\s*/\s*|report\s+id|"
+                r"collection\s+date|report\s+date|ordering\s+clinician|specimen|status|important:|end\s+of\s+)",
+                source_line,
+                re.IGNORECASE,
+            )
+            or re.fullmatch(r"[A-Z]{2,}(?:-[A-Z0-9]+)+", source_line)
+            or re.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", source_line)
         ):
-            unparsed.append(source_line)
+            continue
+        if any(char.isdigit() for char in source_line) and source_line not in parsed_source_lines:
+            unparsed.append({"source_line": source_line, "page": page_number})
     return {
         "results": parsed,
         "unparsed_measurement_lines": unparsed[:100],

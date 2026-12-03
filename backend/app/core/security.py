@@ -50,7 +50,15 @@ def get_current_user(authorization: str | None = Header(default=None)) -> Curren
             .execute()
         )
     except Exception as exc:
-        logger.error("Unable to resolve authenticated profile (%s).", type(exc).__name__)
+        # Keep diagnostic context useful without logging the request, access
+        # token, profile identifier, or any response payload.
+        logger.error(
+            "Unable to resolve authenticated profile "
+            "(exception_type=%s, status=%s, code=%s).",
+            type(exc).__name__,
+            getattr(exc, "status_code", getattr(exc, "status", None)),
+            getattr(exc, "code", None),
+        )
         raise HTTPException(status_code=500, detail="Unable to resolve authenticated profile.") from exc
 
     profile = _as_row(getattr(result, "data", None))
@@ -117,6 +125,7 @@ def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
                     .select("id")
                     .eq("patient_id", str(patient_id))
                     .eq("doctor_id", doctor["id"])
+                    .eq("status", "confirmed")
                     .limit(1)
                     .execute()
                     .data
@@ -125,6 +134,7 @@ def require_patient_access(user: CurrentUser, patient_id: UUID) -> dict:
                     supabase_module.supabase.table("cases")
                     .select("id")
                     .eq("patient_id", str(patient_id))
+                    .eq("doctor_id", doctor["id"])
                     .limit(1)
                     .execute()
                     .data

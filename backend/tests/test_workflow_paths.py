@@ -197,9 +197,10 @@ def test_report_agent_discloses_llm_failure_and_keeps_source_evidence(monkeypatc
     monkeypatch.setattr(report_agent.llm.settings, "gemini_allow_medical_data", True)
     monkeypatch.setattr(report_agent.llm, "generate_json", lambda *_args: (_ for _ in ()).throw(RuntimeError("provider unavailable")))
     result = report_agent.analyze_report("Hemoglobin 11.2 g/dL Low")
-    assert result["status"] == "analysis_unavailable"
+    assert result["status"] == "partial_analysis"
+    assert result["analysis_mode"] == "evidence_extraction_only"
     assert result["laboratory_values"][0]["value"] == "11.2"
-    assert "AI summarization is currently unavailable" in result["uncertainty_and_missing_information"][0]
+    assert "deterministic source evidence" in result["uncertainty_and_missing_information"][0]
 
 
 def test_report_agent_uses_gemini_output_and_keeps_source_rows_authoritative(monkeypatch):
@@ -209,7 +210,18 @@ def test_report_agent_uses_gemini_output_and_keeps_source_rows_authoritative(mon
     monkeypatch.setattr(report_agent.settings, "llm_provider", "gemini")
     monkeypatch.setattr(report_agent.llm.settings, "llm_provider", "gemini")
     monkeypatch.setattr(report_agent.llm.settings, "gemini_allow_medical_data", True)
-    monkeypatch.setattr(report_agent.llm, "generate_json", lambda *_args: {"summary": "Synthetic values summarized for clinician review."})
+    monkeypatch.setattr(report_agent.llm, "generate_json", lambda *_args: {
+        "report_type": "laboratory report",
+        "important_findings": [],
+        "possible_clinical_significance": [],
+        "supporting_evidence": ["Hemoglobin 11.2 g/dL 12.0-16.0"],
+        "conflicting_evidence": [],
+        "doctor_follow_up_questions": [],
+        "suggested_evaluations": [],
+        "uncertainty_and_missing_information": [],
+        "clinical_note": "Not a diagnosis.",
+        "summary": "Synthetic values summarized for clinician review.",
+    })
     result = report_agent.analyze_report("Hemoglobin 11.2 g/dL 12.0-16.0")
     assert result["status"] == "completed"
     assert result["analysis_mode"] == "gemini_assisted"

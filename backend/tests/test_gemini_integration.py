@@ -48,4 +48,13 @@ def test_synthetic_cbc_report_agent_uses_gemini_without_database_persistence():
     assert result.get("status") == "completed", "Gemini did not return a usable report summary."
     assert result.get("analysis_mode") == "gemini_assisted"
     assert len(result.get("laboratory_values", [])) == 3
+    required_fields = {
+        "important_findings", "possible_clinical_significance", "supporting_evidence",
+        "conflicting_evidence", "doctor_follow_up_questions", "suggested_evaluations",
+        "uncertainty_and_missing_information", "clinical_note",
+    }
+    assert required_fields.issubset(result)
+    evidence_text = " ".join(row["source_line"] for row in result["laboratory_values"]).lower()
+    for finding in result["important_findings"] + result["possible_clinical_significance"] + result["supporting_evidence"]:
+        assert any(token in evidence_text for token in str(finding).lower().split() if len(token) >= 3)
     # analyze_report is pure with respect to Supabase; no test patient is created.

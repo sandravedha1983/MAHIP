@@ -75,7 +75,16 @@ class KnowledgeRetriever:
             return []
 
         if not self.vectorizer or self.matrix is None:
-            return self.documents[:k]
+            query_terms = set(re.findall(r"[a-z0-9]+", query.lower()))
+            ranked = []
+            for document in self.documents:
+                terms = set(re.findall(r"[a-z0-9]+", document.get("text", "").lower()))
+                score = len(query_terms & terms) / max(len(query_terms), 1)
+                if score >= 0.08:
+                    item = dict(document)
+                    item["score"] = round(score, 4)
+                    ranked.append(item)
+            return sorted(ranked, key=lambda item: item["score"], reverse=True)[:k]
 
         query_vector = self.vectorizer.transform([query])
 
@@ -93,8 +102,8 @@ class KnowledgeRetriever:
 
             score = float(scores[index])
 
-            # Don't return completely unrelated documents.
-            if score <= 0:
+            # Do not return weak lexical matches as clinical context.
+            if score < 0.08:
                 continue
 
             document["score"] = round(score, 4)

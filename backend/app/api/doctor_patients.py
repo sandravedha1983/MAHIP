@@ -2,7 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.core.security import CurrentUser, get_current_user, require_role
+from app.core.security import CurrentUser, get_current_user, require_patient_access, require_role
 from app.db.supabase import supabase
 from app.schemas.doctor_patient import ConsultationCreate, LinkPatientCreate, WalkInPatientCreate
 
@@ -35,6 +35,29 @@ def _relationship(doctor_id: str, patient_id: str) -> dict:
     if not relationship:
         raise HTTPException(status_code=403, detail="This patient is not assigned to the doctor.")
     return relationship
+
+
+def _assigned_patient_ids(doctor_id: str) -> list[str]:
+    """Return relationship-assigned plus confirmed-appointment patients."""
+    relationships = (
+        supabase.table("doctor_patient_relationships")
+        .select("patient_id")
+        .eq("doctor_id", doctor_id)
+        .eq("relationship_status", "active")
+        .execute()
+    ).data or []
+    confirmed_appointments = (
+        supabase.table("appointments")
+        .select("patient_id")
+        .eq("doctor_id", doctor_id)
+        .eq("status", "confirmed")
+        .execute()
+    ).data or []
+    return list({
+        str(row["patient_id"])
+        for row in [*relationships, *confirmed_appointments]
+        if row.get("patient_id")
+    })
 
 
 @router.post("")
@@ -90,9 +113,7 @@ def list_doctor_patients(
     user: CurrentUser = Depends(get_current_user),
 ):
     doctor = _doctor(user)
-    relationships = (supabase.table("doctor_patient_relationships").select("patient_id")
-                     .eq("doctor_id", doctor["id"]).eq("relationship_status", "active").execute()).data or []
-    patient_ids = [row["patient_id"] for row in relationships]
+    patient_ids = _assigned_patient_ids(doctor["id"])
     if not patient_ids:
         return []
     rows = supabase.table("patients").select("*").in_("id", patient_ids).order("created_at", desc=True).execute().data or []
@@ -128,7 +149,7 @@ def list_doctor_patients(
 @router.get("/{patient_id}/history")
 def patient_history(patient_id: UUID, user: CurrentUser = Depends(get_current_user)):
     doctor = _doctor(user)
-    _relationship(str(doctor["id"]), str(patient_id))
+    require_patient_access(user, patient_id)
     patient = _one(supabase.table("patients").select("*").eq("id", str(patient_id)).maybe_single().execute().data)
     if not patient:
         raise HTTPException(status_code=404, detail="Patient record not found.")
@@ -142,7 +163,7 @@ def patient_history(patient_id: UUID, user: CurrentUser = Depends(get_current_us
 @router.post("/{patient_id}/consultations")
 def create_consultation(patient_id: UUID, payload: ConsultationCreate, user: CurrentUser = Depends(get_current_user)):
     doctor = _doctor(user)
-    _relationship(str(doctor["id"]), str(patient_id))
+    require_patient_access(user, patient_id)
     row = {**payload.model_dump(mode="json", exclude_none=True), "patient_id": str(patient_id), "doctor_id": doctor["id"]}
     result = supabase.table("clinical_consultations").insert(row).execute()
     consultation = _one(getattr(result, "data", None))

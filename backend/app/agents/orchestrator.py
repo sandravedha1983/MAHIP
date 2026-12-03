@@ -89,6 +89,7 @@ def run_case(
         medication_history=patient_medications,
         allergies=patient_allergies,
     )
+    symptoms["clinical_observations"] = clinical_observations or None
     _set_agent_status(case_id, "patient_agent", "completed")
 
     _log(
@@ -132,7 +133,7 @@ def run_case(
             report_status = report_result.get("status")
             _set_agent_status(
                 case_id, "report_agent",
-                "completed" if report_status not in {"analysis_unavailable", "failed"} else report_status,
+                "completed" if report_status not in {"analysis_unavailable", "partial_analysis", "failed"} else report_status,
             )
         except Exception as exc:
             report_result = {
@@ -360,10 +361,20 @@ def run_case(
         if part
     )
 
-    knowledge = retrieve_knowledge(
-        query,
-        top_k=5,
-    )
+    rag_error = None
+    try:
+        knowledge = retrieve_knowledge(query, top_k=5)
+    except Exception as exc:
+        rag_error = "Knowledge retrieval was unavailable; the case continues with source evidence only."
+        knowledge = {
+            "query": query,
+            "result_count": 0,
+            "knowledge": [],
+            "sources": [],
+            "status": "failed",
+            "clinical_note": rag_error,
+        }
+        logger.error("Orchestrated RAG retrieval failed (%s).", type(exc).__name__)
     _set_agent_status(case_id, "rag_agent", "completed" if knowledge.get("result_count", len(knowledge.get("knowledge", []))) else "no_results")
 
     _log(
@@ -385,7 +396,15 @@ def run_case(
         knowledge=knowledge,
         medical_history=full_history_context,
     )
-    _set_agent_status(case_id, "clinical_summary_agent", "completed" if support.get("analysis_mode") == "gemini_assisted" else "rules_based_or_unavailable")
+    if rag_error:
+        support.setdefault("uncertainties", []).insert(0, rag_error)
+    support_valid = bool(
+        support.get("clinical_summary")
+        and isinstance(support.get("clinical_report"), dict)
+        and support.get("supporting_evidence") is not None
+        and support.get("uncertainties") is not None
+    )
+    _set_agent_status(case_id, "clinical_summary_agent", "completed" if support_valid else "failed")
 
     _log(
         case_id,
@@ -397,6 +416,9 @@ def run_case(
     # ---------------------------------------------------------
     # 6. Save complete case result
     # ---------------------------------------------------------
+    image_failed = bool(image_result and image_result.get("status") in {"analysis_failed", "model_not_available"})
+    report_partial = bool(report_result and report_result.get("status") in {"failed", "partial_analysis", "analysis_unavailable"})
+    case_status = "failed" if image_failed else ("partial" if report_partial or rag_error else "open")
     supabase.table(
         "cases"
     ).update({
@@ -438,6 +460,8 @@ def run_case(
             "clinical_summary"
         ),
 
+        "clinical_report": support.get("clinical_report"),
+
         "medical_history": {
             "doctor_supplied_notes": medical_history,
             "symptom_duration": symptom_duration,
@@ -448,15 +472,15 @@ def run_case(
         },
         "workflow_status": {
             "patient_agent": "completed",
-            **({"report_agent": report_result.get("status", "completed") if report_result and report_result.get("status") in {"failed", "analysis_unavailable"} else "completed"} if report_id else {}),
+            **({"report_agent": report_result.get("status", "completed") if report_result and report_result.get("status") in {"failed", "partial_analysis", "analysis_unavailable"} else "completed"} if report_id else {}),
             **({"image_agent": "completed" if image_result and image_result.get("status") != "analysis_failed" and image_result.get("status") != "model_not_available" else "failed"} if image_id else {}),
-            "rag_agent": "completed" if knowledge.get("result_count", len(knowledge.get("knowledge", []))) else "no_results",
-            "clinical_summary_agent": "completed" if support.get("analysis_mode") == "gemini_assisted" else "rules_based_or_unavailable",
+            "rag_agent": "failed" if rag_error else ("completed" if knowledge.get("result_count", len(knowledge.get("knowledge", []))) else "no_results"),
+            "clinical_summary_agent": "completed" if support_valid else "failed",
         },
-        "failure_reason": "X-ray analysis failed; other available workflow results were saved." if image_result and image_result.get("status") in {"analysis_failed", "model_not_available"} else None,
+        "failure_reason": "X-ray analysis failed; other available workflow results were saved." if image_failed else (rag_error if rag_error else None),
         # A generated analysis is open for clinician review; it is never
         # marked reviewed until a doctor explicitly records that review.
-        "status": "failed" if image_result and image_result.get("status") in {"analysis_failed", "model_not_available"} else "open",
+        "status": case_status,
 
     }).eq(
         "id",
@@ -471,7 +495,7 @@ def run_case(
         "patient_id": patient_id,
         "patient_context": patient_record,
 
-        "status": "failed" if image_result and image_result.get("status") in {"analysis_failed", "model_not_available"} else "open",
+        "status": case_status,
 
         "symptoms": symptoms,
 
@@ -482,12 +506,13 @@ def run_case(
         "knowledge": knowledge,
 
         "support": support,
+        "clinical_report": support.get("clinical_report"),
         "workflow_status": {
             "patient_agent": "completed",
-            **({"report_agent": report_result.get("status", "completed") if report_result and report_result.get("status") in {"failed", "analysis_unavailable"} else "completed"} if report_id else {}),
+            **({"report_agent": report_result.get("status", "completed") if report_result and report_result.get("status") in {"failed", "partial_analysis", "analysis_unavailable"} else "completed"} if report_id else {}),
             **({"image_agent": "completed" if image_result and image_result.get("status") not in {"analysis_failed", "model_not_available"} else "failed"} if image_id else {}),
-            "rag_agent": "completed" if knowledge.get("result_count", len(knowledge.get("knowledge", []))) else "no_results",
-            "clinical_summary_agent": "completed" if support.get("analysis_mode") == "gemini_assisted" else "rules_based_or_unavailable",
+            "rag_agent": "failed" if rag_error else ("completed" if knowledge.get("result_count", len(knowledge.get("knowledge", []))) else "no_results"),
+            "clinical_summary_agent": "completed" if support_valid else "failed",
         },
 
         "workflow": [

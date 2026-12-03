@@ -10,7 +10,10 @@ class Settings(BaseSettings):
     app_name: str = "MAHIP Backend"
     app_version: str = "1.0.0"
     debug: bool = False
-    cors_origins: str = "https://mahip-frontend.vercel.app,http://localhost:5173"
+    cors_origins: str = (
+        "https://mahip-frontend.vercel.app,http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost:5174,http://127.0.0.1:5174"
+    )
 
     supabase_url: str
     supabase_publishable_key: str
