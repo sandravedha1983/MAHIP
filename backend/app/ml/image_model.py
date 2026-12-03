@@ -36,10 +36,12 @@ class XRayModel:
         with self._load_lock:
             if self.model is not None:
                 return
-            log_memory("before_model_load")
+            log_memory("before_import_torch")
             import torch
             from torch import nn
+            log_memory("after_import_torch")
             from torchvision import models, transforms
+            log_memory("after_import_torchvision")
 
             self._torch = torch
             self.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -52,7 +54,18 @@ class XRayModel:
             if not isinstance(self.classes, list) or not self.classes or not all(isinstance(name, str) for name in self.classes):
                 raise ValueError("X-ray classes file must contain a non-empty list of class names.")
 
-            checkpoint = torch.load(self.model_path, map_location="cpu", weights_only=True)
+            log_memory("before_checkpoint_loading")
+            try:
+                checkpoint = torch.load(
+                    self.model_path,
+                    map_location="cpu",
+                    weights_only=True,
+                    mmap=True,
+                )
+            except TypeError:
+                # Older supported PyTorch versions do not expose mmap.
+                checkpoint = torch.load(self.model_path, map_location="cpu", weights_only=True)
+            log_memory("after_checkpoint_loading")
             checkpoint_classes = checkpoint.get("classes") if isinstance(checkpoint, dict) else None
             if checkpoint_classes is not None and checkpoint_classes != self.classes:
                 raise ValueError("The X-ray checkpoint labels do not match classes.json.")
@@ -66,10 +79,17 @@ class XRayModel:
                 transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
             ])
 
+            log_memory("before_model_construction")
             model = models.densenet121(weights=None)
             model.classifier = nn.Linear(model.classifier.in_features, len(self.classes))
+            log_memory("after_model_construction")
             state_dict = checkpoint.get("model_state") if isinstance(checkpoint, dict) and "model_state" in checkpoint else checkpoint
-            model.load_state_dict(state_dict)
+            try:
+                # When supported, assign checkpoint tensors directly instead
+                # of allocating a second full parameter copy.
+                model.load_state_dict(state_dict, assign=True)
+            except TypeError:
+                model.load_state_dict(state_dict)
             model.to(self.device)
             model.eval()
             self.model = model
@@ -98,6 +118,7 @@ class XRayModel:
 
         logits = probabilities = confidence = index = None
         try:
+            log_memory("before_inference")
             with torch.inference_mode():
                 logits = self.model(tensor)
                 probabilities = torch.softmax(logits, dim=1)

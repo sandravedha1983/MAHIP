@@ -105,6 +105,7 @@ def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     logger.info("MAHIP analysis worker started with concurrency=%s.", WORKER_CONCURRENCY)
+    log_memory("worker_startup")
     while _running:
         if not process_once():
             time.sleep(POLL_SECONDS)
