@@ -35,7 +35,12 @@ import './styles.css';
 import { completeGoogleSession, login, signInWithGoogle, signOutGoogle, signup } from './services/api/auth.js';
 import { createPatient, getMyPatient, getPatient } from './services/api/patients.js';
 import { createDoctorApplication, getMyDoctorProfile, listDoctors } from './services/api/doctors.js';
-import { createAppointment, getPatientAppointments } from './services/api/appointments.js';
+import {
+  createAppointment,
+  getPatientAppointments,
+  getDoctorAppointments,
+  updateAppointmentStatus,
+} from './services/api/appointments.js';
 import { uploadReport, analyzeReport, getReport } from './services/api/reports.js';
 import { uploadImage, analyzeImage, getImage } from './services/api/images.js';
 import { createCase, getCase } from './services/api/cases.js';
@@ -139,29 +144,32 @@ function loadEntries() {
 const AuthContext = React.createContext(null);
 const EntriesContext = React.createContext(null);
 
+
 function AuthProvider({ children }) {
-  const [session, setSession] = React.useState(getStoredSession);
+  const [sessionState, setSessionState] = React.useState(getStoredSession);
+  const sessionRef = React.useRef(sessionState);
 
-  React.useEffect(() => {
-    if (!supabase) return undefined;
-    const { data } = supabase.auth.onAuthStateChange((_event, authSession) => {
-      if (!authSession) return;
-      setSession((current) => ({
-        ...current,
-        accessToken: authSession.access_token,
-        refreshToken: authSession.refresh_token || current.refreshToken,
-      }));
-    });
-    return () => data.subscription.unsubscribe();
-  }, []);
+  const setSession = React.useCallback((nextSession) => {
+    const next =
+      typeof nextSession === 'function'
+        ? nextSession(sessionRef.current)
+        : nextSession;
 
-  React.useEffect(() => {
-    if (session.accessToken) {
-      localStorage.setItem(STORAGE_KEYS.accessToken, session.accessToken);
-      localStorage.setItem(STORAGE_KEYS.refreshToken, session.refreshToken || '');
-      localStorage.setItem(STORAGE_KEYS.userId, session.userId || '');
-      localStorage.setItem(STORAGE_KEYS.role, normalizeRole(session.role));
-      if (session.patientId) localStorage.setItem(STORAGE_KEYS.patientId, session.patientId);
+    // Keep the latest session available immediately.
+    sessionRef.current = next;
+
+    // Save credentials synchronously before protected API requests.
+    if (next.accessToken) {
+      localStorage.setItem(STORAGE_KEYS.accessToken, next.accessToken);
+      localStorage.setItem(STORAGE_KEYS.refreshToken, next.refreshToken || '');
+      localStorage.setItem(STORAGE_KEYS.userId, next.userId || '');
+      localStorage.setItem(STORAGE_KEYS.role, normalizeRole(next.role));
+
+      if (next.patientId) {
+        localStorage.setItem(STORAGE_KEYS.patientId, next.patientId);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.patientId);
+      }
     } else {
       localStorage.removeItem(STORAGE_KEYS.accessToken);
       localStorage.removeItem(STORAGE_KEYS.refreshToken);
@@ -169,43 +177,87 @@ function AuthProvider({ children }) {
       localStorage.removeItem(STORAGE_KEYS.role);
       localStorage.removeItem(STORAGE_KEYS.patientId);
     }
-  }, [session]);
+
+    setSessionState(next);
+  }, []);
+
+  React.useEffect(() => {
+    if (!supabase) return undefined;
+
+    const { data } = supabase.auth.onAuthStateChange(
+      (_event, authSession) => {
+        if (!authSession) return;
+
+        setSession((current) => ({
+          ...current,
+          accessToken: authSession.access_token,
+          refreshToken:
+            authSession.refresh_token || current.refreshToken,
+        }));
+      }
+    );
+
+    return () => data.subscription.unsubscribe();
+  }, [setSession]);
 
   const value = React.useMemo(() => ({
-    session,
+    session: sessionState,
     setSession,
-    isAuthenticated: Boolean(session.accessToken),
-    logout: () => { signOutGoogle().catch(() => {}); setSession({ accessToken: '', refreshToken: '', userId: '', role: 'patient', patientId: '' }); },
-  }), [session]);
+    isAuthenticated: Boolean(sessionState.accessToken),
+    logout: () => {
+      signOutGoogle().catch(() => {});
+      setSession({
+        accessToken: '',
+        refreshToken: '',
+        userId: '',
+        role: 'patient',
+        patientId: '',
+      });
+    },
+  }), [sessionState, setSession]);
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+    </AuthContext.Provider>
+  );
 }
 
 function EntriesProvider({ children }) {
   const [entries, setEntries] = React.useState(loadEntries);
 
+  const updateEntries = React.useCallback((key, updater) => {
+    setEntries((current) => ({
+      ...current,
+      [key]: typeof updater === 'function' ? updater(current[key] || []) : updater,
+    }));
+  }, []);
+
+  const addEntry = React.useCallback((key, entry) => {
+    updateEntries(key, (current) => [entry, ...current.filter((item) => item.id !== entry.id)]);
+  }, [updateEntries]);
+
   React.useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(entries));
+    try {
+      localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(entries));
+    } catch {
+      // Local cache is best effort; backend records remain authoritative.
+    }
   }, [entries]);
 
-  const value = React.useMemo(() => ({
-    entries,
-    addEntry: (key, value) => setEntries((prev) => ({ ...prev, [key]: [value, ...(prev[key] || [])] })),
-    updateEntries: (key, updater) => setEntries((prev) => ({ ...prev, [key]: typeof updater === 'function' ? updater(prev[key] || []) : updater })),
-  }), [entries]);
-
+  const value = React.useMemo(() => ({ entries, addEntry, updateEntries }), [entries, addEntry, updateEntries]);
   return <EntriesContext.Provider value={value}>{children}</EntriesContext.Provider>;
-}
-
-function useAuth() {
-  const context = React.useContext(AuthContext);
-  if (!context) throw new Error('AuthContext is missing');
-  return context;
 }
 
 function useEntries() {
   const context = React.useContext(EntriesContext);
-  if (!context) throw new Error('EntriesContext is missing');
+  if (!context) throw new Error('useEntries must be used within EntriesProvider.');
+  return context;
+}
+
+function useAuth() {
+  const context = React.useContext(AuthContext);
+  if (!context) throw new Error('useAuth must be used within AuthProvider.');
   return context;
 }
 
@@ -222,228 +274,81 @@ function PublicOnlyRoute({ children }) {
 function PatientOnlyRoute({ children }) {
   const { session } = useAuth();
   const role = normalizeRole(session.role);
-  return role === 'patient' || role === 'admin'
-    ? children
-    : <Navigate to="/dashboard" replace />;
+  return role === 'patient' || role === 'admin' ? children : <Navigate to="/dashboard" replace />;
 }
 
 function DoctorOnlyRoute({ children }) {
   const { session } = useAuth();
   const role = normalizeRole(session.role);
-  return role === 'doctor' || role === 'admin'
-    ? children
-    : <Navigate to="/dashboard" replace />;
+  return role === 'doctor' || role === 'admin' ? children : <Navigate to="/dashboard" replace />;
 }
 
 function AdminOnlyRoute({ children }) {
   const { session } = useAuth();
-  return normalizeRole(session.role) === 'admin'
-    ? children
-    : <Navigate to="/dashboard" replace />;
+  return normalizeRole(session.role) === 'admin' ? children : <Navigate to="/dashboard" replace />;
 }
 
 function RoleDashboardRoute() {
   const { session } = useAuth();
-  return normalizeRole(session.role) === 'admin'
-    ? <Navigate to="/admin" replace />
-    : <DashboardPage />;
+  return normalizeRole(session.role) === 'admin' ? <Navigate to="/admin" replace /> : <DashboardPage />;
 }
 
 function AdminPortal() {
   const { isAuthenticated, session, logout } = useAuth();
-
   if (!isAuthenticated) return <AdminLoginPage />;
-  if (normalizeRole(session.role) === 'admin') {
+  if (normalizeRole(session.role) !== 'admin') {
     return (
-      <div className="admin-portal-shell">
-        <header className="admin-portal-header">
-          <div className="brand-block">
-            <div className="brand-mark"><ShieldCheck size={18} /></div>
-            <div>
-              <strong>MAHIP Admin</strong>
-              <small>Platform administration</small>
-            </div>
-          </div>
-          <div className="admin-portal-account">
-            <span>{session.userId || 'Administrator'}</span>
-            <button className="btn btn-ghost" type="button" onClick={logout}>
-              <LogOut size={16} />
-              Logout
-            </button>
-          </div>
-        </header>
-        <main className="admin-portal-content">
-          <AdminPage />
-        </main>
+      <div className="auth-shell auth-shell-medical">
+        <section className="auth-card auth-card-medical" role="alert">
+          <h2>Admin access required</h2>
+          <p>This account is not authorized to open the administration portal.</p>
+          <button className="btn btn-primary btn-block" type="button" onClick={logout}>Sign out</button>
+        </section>
       </div>
     );
   }
-
   return (
-    <div className="auth-shell auth-shell-medical" style={{ backgroundImage: `url(${heroBackground})` }}>
-      <section className="auth-card auth-card-medical admin-login-card" role="alert">
-        <div className="auth-header">
+    <div className="admin-portal-shell">
+      <header className="admin-portal-header">
+        <div className="brand-block">
           <div className="brand-mark"><ShieldCheck size={18} /></div>
           <div>
-            <h2>Admin access required</h2>
-            <p>This account is not authorized to open the administration portal.</p>
+            <strong>MAHIP Admin</strong>
+            <small>Platform administration</small>
           </div>
         </div>
-        <button className="btn btn-primary btn-block" type="button" onClick={logout}>
-          Sign out and use admin login
-        </button>
-      </section>
+        <div className="admin-portal-account">
+          <span>{session.userId || 'Administrator'}</span>
+          <button className="btn btn-ghost" type="button" onClick={logout}>
+            <LogOut size={16} />
+            Logout
+          </button>
+        </div>
+      </header>
+      <main className="admin-portal-content"><AdminPage /></main>
     </div>
   );
 }
 
 function LandingPage() {
   return (
-    <div className="landing-shell" style={{ backgroundImage: `url(${stethoscopeFrame})` }}>
+    <main className="landing-shell" id="home">
       <header className="landing-header">
-        <div className="brand-row">
-          <div className="brand-mark brand-mark-large"><HeartPulse size={18} /></div>
-          <div>
-            <strong>MAHIP</strong>
-            <small>Multi-Agent Healthcare Intelligence Platform</small>
-          </div>
-        </div>
-
-        <nav className="landing-nav" aria-label="Main navigation">
-          <a href="#home">Home</a>
-          <a href="#features">Features</a>
-          <a href="#about">About</a>
-          <Link to="/login">Login</Link>
-        </nav>
-
-        <div className="landing-actions">
-          <Link to="/login" className="btn btn-primary">Get Started</Link>
-        </div>
+        <div className="brand-row"><div className="brand-mark"><HeartPulse size={18} /></div><strong>MAHIP</strong></div>
+        <nav className="landing-nav"><a href="#features">Features</a><a href="#about">About</a><Link to="/login">Login</Link></nav>
+        <Link to="/login" className="btn btn-primary">Get started <ArrowRight size={16} /></Link>
       </header>
-
-      <section id="home" className="hero hero-surface">
+      <section className="hero hero-surface">
         <div className="hero-copy">
           <p className="eyebrow">Healthcare decision support</p>
           <h1>Multi-Agent Healthcare Intelligence Platform</h1>
-          <p className="lead">AI-assisted healthcare decision support that brings patient context, medical reports, chest X-rays, and clinical knowledge into one connected workflow.</p>
-          <div className="landing-actions hero-actions">
-            <Link to="/login" className="btn btn-primary">Get Started <ArrowRight size={16} /></Link>
-            <a href="#features" className="btn btn-secondary">Explore features</a>
-          </div>
-          <div className="hero-badges">
-            <span>Patient context</span>
-            <span>Medical reports</span>
-            <span>AI analysis</span>
-          </div>
-        </div>
-
-        <div className="hero-panel hero-panel-visual" aria-label="AI healthcare interface panel">
-          <div className="mini-card">
-            <ShieldCheck size={18} />
-            <div>
-              <strong>AI-assisted clinical support</strong>
-              <span>Not a definitive diagnosis</span>
-            </div>
-          </div>
-          <div className="mini-stats">
-            <div><strong>Patients</strong><span>360° context</span></div>
-            <div><strong>Reports</strong><span>PDF + TXT review</span></div>
-            <div><strong>X-rays</strong><span>AI workflow</span></div>
-            <div><strong>Knowledge</strong><span>RAG search</span></div>
-          </div>
+          <p className="lead">Bring patient context, medical reports, X-rays, and clinical knowledge into one connected workflow.</p>
+          <Link to="/login" className="btn btn-primary">Sign in to MAHIP <ArrowRight size={16} /></Link>
         </div>
       </section>
-
-      <section id="about" className="info-section">
-        <div className="info-copy">
-          <p className="eyebrow">Clinical intelligence</p>
-          <h2>MAHIP coordinates specialized agents across care, imaging, and medical knowledge.</h2>
-          <p>From patient context to document review and chest X-ray analysis, the platform helps clinicians assemble a more complete picture before a decision is made.</p>
-          <ul className="check-list">
-            <li>Patient context and care records</li>
-            <li>Medical report and imaging review</li>
-            <li>Chest X-ray analysis support</li>
-            <li>Medical knowledge retrieval</li>
-            <li>AI-assisted decision support</li>
-          </ul>
-        </div>
-
-      </section>
-
-      <section id="features" className="feature-section">
-        <div className="section-heading">
-          <p className="eyebrow">Platform capabilities</p>
-          <h2>Healthcare workflows designed for clarity and trust.</h2>
-        </div>
-
-        <div className="feature-grid feature-grid-compact">
-          <div className="feature-card feature-card-health">
-            <UserCircle2 size={20} />
-            <h3>Patients</h3>
-            <p>360° context</p>
-          </div>
-          <div className="feature-card feature-card-health">
-            <FileText size={20} />
-            <h3>Reports</h3>
-            <p>PDF + TXT review</p>
-          </div>
-          <div className="feature-card feature-card-health">
-            <ImageIcon size={20} />
-            <h3>X-rays</h3>
-            <p>AI workflow</p>
-          </div>
-          <div className="feature-card feature-card-health">
-            <Search size={20} />
-            <h3>Knowledge</h3>
-            <p>RAG search</p>
-          </div>
-        </div>
-      </section>
-
-      <section className="workflow-section">
-        <div className="section-heading">
-          <p className="eyebrow">Multi-agent workflow</p>
-          <h2>Clinical reasoning in a connected chain.</h2>
-        </div>
-
-        <div className="workflow-steps">
-          <div className="workflow-step"><span>User Input</span></div>
-          <div className="workflow-arrow">↓</div>
-          <div className="workflow-step"><span>Patient Agent</span></div>
-          <div className="workflow-arrow">↓</div>
-          <div className="workflow-step"><span>Report / X-ray Agents</span></div>
-          <div className="workflow-arrow">↓</div>
-          <div className="workflow-step"><span>RAG Agent</span></div>
-          <div className="workflow-arrow">↓</div>
-          <div className="workflow-step"><span>Diagnosis Support Agent</span></div>
-          <div className="workflow-arrow">↓</div>
-          <div className="workflow-step"><span>Safety Check</span></div>
-          <div className="workflow-arrow">↓</div>
-          <div className="workflow-step"><span>Case Result</span></div>
-        </div>
-      </section>
-
-      <section className="safety-section">
-        <div className="safety-box">
-          <ShieldCheck size={22} />
-          <div>
-            <h3>AI-assisted decision support</h3>
-            <p>MAHIP supports clinical reasoning and is not a definitive medical diagnosis.</p>
-          </div>
-        </div>
-      </section>
-
-      <footer className="landing-footer">
-        <div className="brand-row">
-          <div className="brand-mark"><HeartPulse size={16} /></div>
-          <div>
-            <strong>MAHIP</strong>
-            <small>Clinical intelligence</small>
-          </div>
-        </div>
-        <p>Built for patient context, imaging insight, and safer clinical workflow support.</p>
-      </footer>
-    </div>
+      <section id="features" className="feature-section"><h2>Connected clinical workflows</h2><p>Patient records · Medical reports · X-ray analysis · AI-assisted decision support</p></section>
+      <section id="about" className="safety-section"><div className="safety-box"><ShieldCheck size={22} /><p>AI-generated observations support clinical review and are not confirmed diagnoses.</p></div></section>
+    </main>
   );
 }
 
@@ -875,10 +780,32 @@ function DashboardPage() {
         setLoading(true);
         setError('');
         if (role === 'doctor') {
-          const assignedPatients = await listDoctorPatients();
-          setDoctors(Array.isArray(assignedPatients) ? assignedPatients : []);
+          const [patientResult, appointmentResult] = await Promise.allSettled([
+            listDoctorPatients(),
+            getDoctorAppointments(),
+          ]);
+
+          if (patientResult.status === 'fulfilled') {
+            setDoctors(Array.isArray(patientResult.value) ? patientResult.value : []);
+          } else {
+            setDoctors([]);
+            setError(patientResult.reason?.message || 'Unable to load patients.');
+          }
+
+          if (appointmentResult.status === 'fulfilled') {
+            setAppointments(
+              Array.isArray(appointmentResult.value) ? appointmentResult.value : []
+            );
+          } else {
+            setAppointments([]);
+            setError((previous) =>
+              [previous, appointmentResult.reason?.message || 'Unable to load appointments.']
+                .filter(Boolean)
+                .join(' ')
+            );
+          }
+
           setPatient(null);
-          setAppointments([]);
           return;
         }
 
@@ -932,26 +859,30 @@ function DashboardPage() {
 
         <div className="stats-grid">
           <div className="stat-card navy"><span>My Patients</span><strong>{doctors.length || 0}</strong></div>
-          <div className="stat-card teal"><span>Today's Appointments</span><strong>{appointments.length || 0}</strong></div>
+          <div className="stat-card teal"><span>Appointments</span><strong>{appointments.length || 0}</strong></div>
           <div className="stat-card green"><span>Pending Reviews</span><strong>{recentCase ? '1' : '0'}</strong></div>
           <div className="stat-card navy"><span>Recent Cases</span><strong>{(entries.cases || []).length || 0}</strong></div>
         </div>
 
         <div className="two-column-grid">
           <section className="panel">
-            <div className="panel-head"><h3>Today's Appointments</h3></div>
+            <div className="panel-head"><h3>Recent Appointments</h3></div>
             {appointments.length ? (
               <div className="list-stack">{appointments.slice(0, 4).map((appointment) => (
                 <div className="list-row" key={appointment.id || `${appointment.patient_id}-${appointment.appointment_date}`}>
                   <div>
                     <strong>{appointment.reason || 'Consultation'}</strong>
-                    <small>{appointment.patient_id || 'Patient'} · {appointment.appointment_date || 'Date unavailable'} {appointment.appointment_time ? `@ ${appointment.appointment_time}` : ''}</small>
+                    <small>
+                      {appointment.patient_name || 'Patient'} ·
+                      {' '}{appointment.appointment_date || 'Date unavailable'}
+                      {appointment.appointment_time ? ` @ ${appointment.appointment_time}` : ''}
+                    </small>
                   </div>
                   <span className="tag">{appointment.status || 'Scheduled'}</span>
                 </div>
               ))}</div>
             ) : (
-              <EmptyState title="No appointments today" description="No upcoming appointments are currently available." />
+              <EmptyState title="No appointments yet" description="No appointments are currently assigned to you." />
             )}
           </section>
 
@@ -1577,7 +1508,7 @@ function PatientDetailPage() {
         {history.length ? <div className="list-stack">{history.map((item) => <div className="list-row" key={item.id}><div><strong>{new Date(item.created_at).toLocaleString()}</strong><small>{item.symptoms || 'No symptoms recorded'}</small><small>{item.clinical_notes || 'No clinical notes recorded'}</small></div></div>)}</div> : <EmptyState title="No consultations yet" description="This patient’s saved consultations will appear here." />}
       </section>
       <div className="two-column-grid">
-        <section className="panel"><div className="panel-head"><h3>Medical reports</h3></div>{reports.length ? <div className="list-stack">{reports.map((report) => <div className="list-row" key={report.id}><div><strong>{report.file_name}</strong><small>{report.analysis_status} · {report.uploaded_at ? new Date(report.uploaded_at).toLocaleDateString() : ''}</small>{report.analysis_result?.summary && <p>{report.analysis_result.summary}</p>}{report.analysis_result?.status === 'analysis_unavailable' && <small>AI summary unavailable; showing source transcription only.</small>}{report.analysis_result?.laboratory_values?.length > 0 && <table className="data-table"><thead><tr><th>Test</th><th>Value</th><th>Reported range</th><th>Comparison</th></tr></thead><tbody>{report.analysis_result.laboratory_values.map((item, index) => <tr key={`${report.id}-${index}`}><td>{item.test_name}</td><td>{item.value} {item.unit}</td><td>{item.reference_range || 'Not provided'}</td><td>{item.interpretation}</td></tr>)}</tbody></table>}</div></div>)}</div> : <EmptyState title="No reports" description="Uploaded reports will remain attached to this patient." />}</section>
+        <section className="panel"><div className="panel-head"><h3>Medical reports</h3></div>{reports.length ? <div className="list-stack">{reports.map((report) => <div className="list-row report-list-item" key={report.id}><div><strong>{report.file_name}</strong><small>{humanAnalysisStatus(report.analysis_result, report.analysis_status)} · {report.uploaded_at ? new Date(report.uploaded_at).toLocaleDateString() : ''}</small><ReportAnalysisView report={report} /></div></div>)}</div> : <EmptyState title="No reports" description="Uploaded reports will remain attached to this patient." />}</section>
         <section className="panel"><div className="panel-head"><h3>Chest X-rays</h3></div>{images.length ? <div className="list-stack">{images.map((image) => <div className="list-row" key={image.id}><div><strong>{image.file_name}</strong><small>{image.analysis_status} · {image.analysis_result?.model_architecture || image.model_name || 'Model pending'}</small>{image.analysis_result?.prediction && <p>Research classifier output: {image.analysis_result.prediction} · score {image.analysis_result.confidence} (not clinically calibrated)</p>}<small>{image.analysis_result?.clinical_note || ''}</small></div></div>)}</div> : <EmptyState title="No X-rays" description="Uploaded images will remain attached to this patient." />}</section>
       </div>
       <section className="panel"><div className="panel-head"><h3>AI analysis history</h3></div>{cases.length ? <div className="list-stack">{cases.map((item) => <div className="list-row" key={item.id}><div><strong>{item.status || 'Case'}</strong><small>{item.clinical_summary || 'Clinical summary pending'}</small></div><Link to={`/cases/${item.id}`} className="muted-link">Review</Link></div>)}</div> : <EmptyState title="No saved AI analyses" description="Completed analyses linked to consultations will appear here." />}</section>
@@ -1669,14 +1600,44 @@ function AppointmentsPage() {
   });
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [updatingAppointmentId, setUpdatingAppointmentId] = React.useState('');
 
   React.useEffect(() => {
     let active = true;
+    if (role === 'doctor') {
+      async function loadDoctorAppointments() {
+        setAppointmentsLoading(true);
+        setAppointmentsError('');
+
+        try {
+          const result = await getDoctorAppointments();
+
+          if (active) {
+            setAppointments(Array.isArray(result) ? result : []);
+          }
+        } catch (err) {
+          if (active) {
+            setAppointments([]);
+            setAppointmentsError(err.message || 'Unable to load appointments.');
+          }
+        } finally {
+          if (active) setAppointmentsLoading(false);
+        }
+      }
+
+      loadDoctorAppointments();
+
+      return () => {
+        active = false;
+      };
+    }
+
     if (role !== 'patient') {
-      setAppointments([]);
       setAppointmentsLoading(false);
       setDoctorsLoading(false);
-      return () => { active = false; };
+      return () => {
+        active = false;
+      };
     }
 
     async function loadAppointmentData() {
@@ -1724,6 +1685,38 @@ function AppointmentsPage() {
     return () => { active = false; };
   }, [session.userId, role]);
 
+  async function handleDoctorStatusUpdate(appointmentId, status) {
+    if (role !== 'doctor' || updatingAppointmentId) return;
+
+    const appointment = appointments.find((item) => item.id === appointmentId);
+    if (!appointment || !['scheduled', 'confirmed'].includes(appointment.status)) return;
+
+    const action = status === 'confirmed' ? 'accept' : 'cancel';
+
+    if (!window.confirm(`Are you sure you want to ${action} this appointment?`)) {
+      return;
+    }
+    setAppointmentsError('');
+    setUpdatingAppointmentId(appointmentId);
+
+    try {
+      const updated = await updateAppointmentStatus(appointmentId, status);
+
+      setAppointments((current) =>
+        current.map((appointment) =>
+          appointment.id === appointmentId
+            ? { ...appointment, ...updated }
+            : appointment
+        )
+      );
+    } catch (err) {
+      setAppointmentsError(
+        err.message || `Unable to ${action} appointment.`
+      );
+    } finally {
+      setUpdatingAppointmentId('');
+    }
+  }
   async function handleSubmit(e) {
     e.preventDefault();
     if (role !== 'patient') return;
@@ -1754,21 +1747,101 @@ function AppointmentsPage() {
   if (role === 'doctor') {
     return (
       <div className="page-content">
-        <PageHeader title="Appointments" subtitle="Review incoming and scheduled patient visits." />
-        <div className="two-column-grid">
-          <section className="panel">
-            <div className="panel-head"><h3>Upcoming Appointments</h3></div>
-            <EmptyState title="No upcoming appointments are currently available." description="Incoming visits will appear here when the backend exposes doctor-scoped appointment data." />
-          </section>
-          <section className="panel">
-            <div className="panel-head"><h3>Today's Appointments</h3></div>
-            <EmptyState title="No appointments today" description="No upcoming appointments are currently available." />
-          </section>
-          <section className="panel">
-            <div className="panel-head"><h3>Recent Appointments</h3></div>
-            <EmptyState title="No recent appointments" description="Recent patient appointments will appear here when available." />
-          </section>
-        </div>
+        <PageHeader
+          title="Appointments"
+          subtitle="Review incoming and scheduled patient visits."
+        />
+
+        {appointmentsError && (
+          <div className="notice error">{appointmentsError}</div>
+        )}
+
+        <section className="panel">
+          <div className="panel-head">
+            <h3>All Patient Appointments</h3>
+            <span className="tag">{appointments.length} appointments</span>
+          </div>
+
+          {appointmentsLoading ? (
+            <p className="muted-text">Loading appointments...</p>
+          ) : appointments.length ? (
+            <div className="list-stack">
+              {appointments.map((appointment) => (
+                <div className="list-row" key={appointment.id || `${appointment.patient_id}-${appointment.appointment_date}-${appointment.appointment_time}`}>
+                  <div>
+                    <strong>{appointment.patient_name || 'Patient'}</strong>
+                    <small>
+                      {appointment.reason || 'Consultation'}
+                      {' · '}
+                      {appointment.appointment_date}
+                      {' @ '}
+                      {appointment.appointment_time}
+                    </small>
+                    <small>
+                      Status: {appointment.status}
+                    </small>
+                  </div>
+
+                  <div className="appointment-actions">
+                    {appointment.status === 'scheduled' && (
+                      <>
+                      <button
+                        type="button"
+                        className="btn btn-accept"
+                        onClick={() => handleDoctorStatusUpdate(appointment.id, 'confirmed')}
+                        disabled={updatingAppointmentId === appointment.id}
+                      >
+                        {updatingAppointmentId === appointment.id ? 'Updating...' : 'Accept'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => handleDoctorStatusUpdate(appointment.id, 'cancelled')}
+                        disabled={updatingAppointmentId === appointment.id}
+                      >
+                        Cancel
+                      </button>
+                      </>
+                    )}
+
+                    {appointment.status === 'confirmed' && (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => handleDoctorStatusUpdate(appointment.id, 'cancelled')}
+                        disabled={updatingAppointmentId === appointment.id}
+                      >
+                        {updatingAppointmentId === appointment.id ? 'Updating...' : 'Cancel'}
+                      </button>
+                    )}
+
+                    {['cancelled', 'completed', 'no_show'].includes(appointment.status) && (
+                      <span className="tag">{appointment.status}</span>
+                    )}
+
+                    {!['scheduled', 'confirmed', 'cancelled', 'completed', 'no_show'].includes(appointment.status) && (
+                      <span className="tag">{appointment.status || 'unknown'}</span>
+                    )}
+                </div>
+              </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              title="No appointments yet"
+              description="Appointments booked by your patients will appear here."
+            />
+          )}
+        </section>
+      </div>
+    );
+  }
+
+  if (role !== 'patient') {
+    return (
+      <div className="page-content">
+        <PageHeader title="Appointments" subtitle="Appointment access is limited to patients and doctors." />
+        <div className="notice info">This account does not have appointment management access.</div>
       </div>
     );
   }
@@ -1821,7 +1894,7 @@ function AppointmentsPage() {
           {appointmentsLoading ? <p className="muted-text">Loading appointments...</p> : appointments.length ? (
             <div className="list-stack">
               {appointments.map((appointment) => (
-                <div className="list-row" key={appointment.id}>
+                <div className="list-row" key={appointment.id || `${appointment.doctor_id}-${appointment.appointment_date}-${appointment.appointment_time}`}>
                   <div>
                     <strong>{appointment.reason || 'No reason provided'}</strong>
                     <small>{appointment.appointment_date} @ {appointment.appointment_time}</small>
@@ -1939,14 +2012,129 @@ function ReportsPage() {
   );
 }
 
+function humanAnalysisStatus(analysis, recordStatus) {
+  const status = analysis?.status || recordStatus || 'pending';
+  if (status === 'completed' && analysis?.analysis_mode === 'gemini_assisted') return 'Gemini-assisted · completed';
+  if (status === 'partial_analysis') return 'Partial analysis · source evidence available';
+  if (status === 'analysis_unavailable') return 'Evidence extracted · AI summary unavailable';
+  if (status === 'failed') return 'Analysis failed';
+  if (status === 'processing') return 'Analysis in progress';
+  return 'Pending analysis';
+}
+
+function interpretationLabel(value) {
+  return ({
+    high: 'High',
+    low: 'Low',
+    within_reported_range: 'Within reported range',
+    unknown: 'Not determined',
+  })[value] || 'Not determined';
+}
+
+function LaboratoryResultsTable({ values = [], patientView = false }) {
+  if (!values.length) return <EmptyState title="No laboratory values extracted" description="The report did not contain a complete, unambiguous laboratory row." />;
+  return (
+    <div className="table-scroll">
+      <table className="data-table laboratory-table">
+        <thead><tr><th>Test</th><th>Result</th><th>Unit</th><th>Reported interval</th><th>Comparison</th>{!patientView && <th>Source page</th>}</tr></thead>
+        <tbody>{values.map((item, index) => (
+          <tr key={`${item.test_name || 'test'}-${item.value || 'value'}-${index}`}>
+            <td><strong>{item.test_name || 'Unnamed test'}</strong></td>
+            <td>{item.value || 'Not provided'}</td>
+            <td>{item.unit || 'Not provided'}</td>
+            <td>{item.reference_range || 'Not provided'}</td>
+            <td><span className={`result-tag result-${item.interpretation || 'unknown'}`}>{interpretationLabel(item.interpretation)}</span></td>
+            {!patientView && <td>{item.page || 'Not recorded'}</td>}
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function EvidenceList({ title, items = [], emptyText, patientView = false }) {
+  if (!items.length) return null;
+  const list = <ul className="evidence-list">{items.map((item, index) => {
+        const text = typeof item === 'string' ? item : item?.finding || item?.evidence?.join(' ') || '';
+        const provenance = typeof item === 'object' && item?.provenance ? item.provenance.replaceAll('_', ' ') : null;
+        return <li key={`${title}-${index}`}><span>{text}</span>{!patientView && provenance && <small>Source: {provenance}</small>}</li>;
+      })}</ul>;
+  return title ? <details className="evidence-details"><summary>{title} <span className="muted-text">({items.length})</span></summary>{list}</details> : list;
+}
+
+function PatientFriendlyExplanation({ analysis }) {
+  const values = analysis?.laboratory_values || [];
+  const abnormal = values.filter((item) => ['high', 'low'].includes(item.interpretation));
+  const normal = values.filter((item) => item.interpretation === 'within_reported_range');
+  const abnormalText = abnormal.length
+    ? `Your report shows ${abnormal.map((item) => `${item.test_name} is ${item.interpretation} compared with the range printed by the laboratory`).join('; ')}.`
+    : 'No high or low results were identified from the values that could be compared with the printed laboratory ranges.';
+  const normalText = normal.length
+    ? ` ${normal.map((item) => item.test_name).join(', ')} ${normal.length === 1 ? 'is' : 'are'} within the reported range${normal.length === 1 ? '' : 's'}.`
+    : '';
+  return <p className="patient-explanation">{abnormalText}{normalText} These results alone do not confirm a medical condition. Your doctor can explain them together with your symptoms, medical history, examination, and any repeat testing.</p>;
+}
+
+function AnalysisStatus({ analysis, recordStatus }) {
+  const status = analysis?.status || recordStatus || 'pending';
+  const tone = ['failed'].includes(status) ? 'error' : ['analysis_unavailable', 'partial_analysis'].includes(status) ? 'info' : 'success';
+  return <div className={`notice ${tone}`}><strong>{humanAnalysisStatus(analysis, recordStatus)}</strong>{analysis?.llm_status && <span> · {analysis.llm_status.replaceAll('_', ' ')}</span>}</div>;
+}
+
+function ReportAnalysisView({ report, patientView = false }) {
+  const analysis = report?.analysis_result;
+  if (!analysis) return <div className="notice info">No analysis has been returned yet. The report may still be processing.</div>;
+  const knowledgeSources = analysis.relevant_knowledge?.sources || [];
+  return (
+    <div className={`report-analysis ${patientView ? 'patient-report-analysis' : 'doctor-report-analysis'}`}>
+      <AnalysisStatus analysis={analysis} recordStatus={report.analysis_status} />
+      {patientView ? <PatientFriendlyExplanation analysis={analysis} /> : <p className="clinical-summary">{analysis.summary || 'No clinical summary was returned.'}</p>}
+      <section className="analysis-section"><h4>Laboratory findings</h4><LaboratoryResultsTable values={analysis.laboratory_values || []} patientView={patientView} /></section>
+      <section className="analysis-section"><h4>{patientView ? 'What the report shows' : 'Important findings'}</h4><EvidenceList items={analysis.important_findings || []} patientView={patientView} /></section>
+      {!patientView && <>
+        <section className="analysis-section"><h4>Supporting evidence</h4><EvidenceList title="Show source evidence" items={analysis.supporting_evidence || []} /></section>
+        <section className="analysis-section"><h4>Conflicting evidence</h4><EvidenceList title="Show conflicting evidence" items={analysis.conflicting_evidence || []} /></section>
+        <section className="analysis-section"><h4>Possible clinical significance</h4><EvidenceList title="Show possible significance" items={analysis.possible_clinical_significance || []} /></section>
+        <section className="analysis-section"><h4>Suggested evaluations</h4><EvidenceList title="Show clinician considerations" items={analysis.suggested_evaluations || []} /></section>
+      </>}
+      <section className="analysis-section"><h4>{patientView ? 'Questions you may ask your doctor' : 'Doctor follow-up questions'}</h4><EvidenceList items={analysis.doctor_follow_up_questions || []} patientView={patientView} /></section>
+      <section className="analysis-section"><h4>Uncertainty and missing information</h4><EvidenceList items={analysis.uncertainty_and_missing_information || []} patientView={patientView} /></section>
+      {patientView && <div className="notice info">This explanation is based only on the extracted report. It is not a diagnosis and does not replace advice from your healthcare professional.</div>}
+      {!patientView && knowledgeSources.length > 0 && <section className="analysis-section"><h4>Relevant knowledge sources</h4><EvidenceList title="Show references" items={knowledgeSources.map((source) => `${source.source || 'Reference'}: ${source.chunk || 'Retrieved reference passage'}${source.score != null ? ` (relevance ${source.score})` : ''}`)} /></section>}
+      {!patientView && <p className="clinical-disclaimer">{analysis.clinical_note || 'Decision-support information only; not a diagnosis. Clinician review is required.'}</p>}
+    </div>
+  );
+}
+
 function ReportDetailPage() {
   const { id } = useParams();
-  const { entries } = useEntries();
-  const [report, setReport] = React.useState(() => (entries.reports || []).find((item) => item.id === id) || null);
+  const { session } = useAuth();
+  const [report, setReport] = React.useState(null);
   const [loadError, setLoadError] = React.useState('');
 
   React.useEffect(() => {
-    if (!report) getReport(id).then(setReport).catch((err) => setLoadError(err.message || 'Unable to load report.'));
+    let active = true;
+    let timer;
+    setLoadError('');
+
+    async function loadReport() {
+      try {
+        const freshReport = await getReport(id);
+        if (!active) return;
+        setReport(freshReport);
+        if (['pending', 'processing'].includes(freshReport.analysis_status)) {
+          timer = window.setTimeout(loadReport, 2000);
+        }
+      } catch (err) {
+        if (active) setLoadError(err.message || 'Unable to load report.');
+      }
+    }
+
+    loadReport();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [id]);
 
   if (!report && !loadError) return <PageLoader title="Loading report" />;
@@ -1963,13 +2151,7 @@ function ReportDetailPage() {
           <div><span>Status</span><strong>{report.analysis_status || 'pending'}</strong></div>
         </div>
 
-        <div className="analysis-box">
-          <h4>Report analysis and extracted evidence</h4>
-          {report.analysis_result?.status === 'analysis_unavailable' && <div className="notice info">AI summary unavailable. Source text and any transcribed values are shown for clinician review.</div>}
-          {report.analysis_result?.summary && <p>{report.analysis_result.summary}</p>}
-          {report.analysis_result?.laboratory_values?.length > 0 && <table className="data-table"><thead><tr><th>Test</th><th>Value</th><th>Unit</th><th>Reported range</th><th>Comparison</th></tr></thead><tbody>{report.analysis_result.laboratory_values.map((item, index) => <tr key={`${report.id}-lab-${index}`}><td>{item.test_name}</td><td>{item.value}</td><td>{item.unit || 'Not provided'}</td><td>{item.reference_range || 'Not provided'}</td><td>{item.interpretation}</td></tr>)}</tbody></table>}
-          <pre>{report.analysis_result ? JSON.stringify(report.analysis_result, null, 2) : 'No analysis has been returned yet.'}</pre>
-        </div>
+        <div className="analysis-box"><h4>{normalizeRole(session.role) === 'patient' ? 'Your report explanation' : 'Clinical report analysis'}</h4><ReportAnalysisView report={report} patientView={normalizeRole(session.role) === 'patient'} /></div>
       </section>
     </div>
   );
@@ -2075,14 +2257,56 @@ function ImagesPage() {
   );
 }
 
+function ImageAnalysisView({ image, patientView = false }) {
+  const result = image?.analysis_result;
+  if (!result) return <div className="notice info">No image analysis has been returned yet. The image may still be processing.</div>;
+  if (result.status === 'failed') return <div className="notice error">{result.message || 'Image analysis failed.'}</div>;
+  const probabilities = result.probabilities || {};
+  return (
+    <div className="report-analysis image-analysis">
+      <AnalysisStatus analysis={{ status: image.analysis_status === 'completed' ? 'completed' : result.status, analysis_mode: 'model_inference', llm_status: result.model_status }} recordStatus={image.analysis_status} />
+      <div className="detail-list">
+        <div><span>Model</span><strong>{result.model_architecture || image.model_name || 'DenseNet-121'}</strong></div>
+        <div><span>Model version</span><strong>{result.model_version || image.model_version || 'Not recorded'}</strong></div>
+        <div><span>Predicted class</span><strong>{result.prediction || 'Not returned'}</strong></div>
+        <div><span>Confidence</span><strong>{result.confidence != null ? `${(Number(result.confidence) * 100).toFixed(1)}%` : 'Not returned'}</strong></div>
+      </div>
+      {Object.keys(probabilities).length > 0 && <section className="analysis-section"><h4>{patientView ? 'Model result details' : 'Class probabilities'}</h4><div className="detail-list">{Object.entries(probabilities).map(([label, score]) => <div key={label}><span>{label}</span><strong>{(Number(score) * 100).toFixed(1)}%</strong></div>)}</div></section>}
+      {!patientView && result.training_data_provenance && <p className="soft-note">Training data provenance: {result.training_data_provenance}</p>}
+      <p className="clinical-disclaimer">{result.clinical_note || 'AI-generated image observation only; not a confirmed diagnosis or radiology report.'}</p>
+    </div>
+  );
+}
+
 function ImageDetailPage() {
   const { id } = useParams();
-  const { entries } = useEntries();
-  const [image, setImage] = React.useState(() => (entries.images || []).find((item) => item.id === id) || null);
+  const { session } = useAuth();
+  const [image, setImage] = React.useState(null);
   const [loadError, setLoadError] = React.useState('');
 
   React.useEffect(() => {
-    if (!image) getImage(id).then(setImage).catch((err) => setLoadError(err.message || 'Unable to load image analysis.'));
+    let active = true;
+    let timer;
+    setLoadError('');
+
+    async function loadImage() {
+      try {
+        const freshImage = await getImage(id);
+        if (!active) return;
+        setImage(freshImage);
+        if (['pending', 'processing'].includes(freshImage.analysis_status)) {
+          timer = window.setTimeout(loadImage, 2000);
+        }
+      } catch (err) {
+        if (active) setLoadError(err.message || 'Unable to load image analysis.');
+      }
+    }
+
+    loadImage();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [id]);
 
   if (!image && !loadError) return <PageLoader title="Loading image analysis" />;
@@ -2097,11 +2321,38 @@ function ImageDetailPage() {
           <div><span>File name</span><strong>{image.file_name || 'Not provided'}</strong></div>
           <div><span>Status</span><strong>{image.analysis_status || 'pending'}</strong></div>
         </div>
-        <div className="analysis-box">
-          <h4>AI-assisted DenseNet-121 output (not a diagnosis)</h4>
-          <pre>{image.analysis_result ? JSON.stringify(image.analysis_result, null, 2) : 'No image analysis has been returned yet.'}</pre>
-        </div>
+        <div className="analysis-box"><h4>{normalizeRole(session.role) === 'patient' ? 'Your image explanation' : 'AI-assisted DenseNet-121 output'}</h4><ImageAnalysisView image={image} patientView={normalizeRole(session.role) === 'patient'} /></div>
       </section>
+    </div>
+  );
+}
+
+function ClinicalAssessmentReportView({ caseRecord, patientView = false }) {
+  const report = caseRecord?.clinical_report || caseRecord?.support?.clinical_report;
+  if (!report) return <div className="notice info">A structured clinical assessment is not available yet. Check the agent statuses for incomplete components.</div>;
+  const laboratory = report.laboratory_findings || {};
+  const labValues = [...(laboratory.high || []), ...(laboratory.low || []), ...(laboratory.within_reported_range || []), ...(laboratory.unknown || [])];
+  const image = report.image_analysis;
+  const knowledge = report.relevant_medical_knowledge || [];
+  const show = (value) => Array.isArray(value) ? value.length > 0 : Boolean(value);
+  return (
+    <div className="clinical-assessment-report">
+      <AnalysisStatus analysis={{ status: caseRecord.status === 'partial' ? 'partial_analysis' : 'completed', analysis_mode: caseRecord.support?.analysis_mode, llm_status: caseRecord.support?.llm_status }} recordStatus={caseRecord.status} />
+      <section className="assessment-section"><h3>{report.title || 'Clinical Assessment Report'}</h3><p>{report.overall_assessment || 'No overall assessment is available.'}</p></section>
+      {show(report.presenting_complaints) && <section className="assessment-section"><h4>Presenting Complaints</h4><EvidenceList items={report.presenting_complaints} patientView={patientView} /></section>}
+      {(show(report.symptom_duration) || show(report.symptom_severity)) && <section className="assessment-section"><h4>Symptom Duration and Severity</h4><p>{report.symptom_duration || 'Duration not provided'} · {report.symptom_severity || 'Severity not provided'}</p></section>}
+      {(show(report.relevant_medical_history) || show(report.medication_history) || show(report.allergies)) && <section className="assessment-section"><h4>Relevant Medical History</h4><p>{report.relevant_medical_history || 'Not provided'}</p><p>Medication history: {report.medication_history || 'Not provided'}</p><p>Allergies: {report.allergies || 'Not provided'}</p></section>}
+      {show(report.clinical_observations) && <section className="assessment-section"><h4>Clinical Observations and Vital Signs</h4><p>{report.clinical_observations}</p></section>}
+      <section className="assessment-section"><h4>Medical Report Analysis</h4><p>{report.medical_report_analysis || 'No medical report analysis is available.'}</p></section>
+      <section className="assessment-section"><h4>Laboratory Findings</h4><LaboratoryResultsTable values={labValues} patientView={patientView} /></section>
+      <section className="assessment-section"><h4>X-ray/Image Analysis</h4>{image ? <ImageAnalysisView image={{ analysis_result: image, analysis_status: image.model_status === 'available' ? 'completed' : image.status }} patientView={patientView} /> : <p>Image analysis was not available for this case.</p>}</section>
+      {!patientView && <section className="assessment-section"><h4>Relevant Medical Knowledge</h4>{knowledge.length ? <EvidenceList title="Show retrieved sources" items={knowledge.map((item) => `${item.source || 'Reference'}: ${item.chunk || ''}`)} /> : <p>No relevant medical knowledge was retrieved.</p>}</section>}
+      <section className="assessment-section"><h4>Integrated Clinical Considerations</h4><EvidenceList items={report.integrated_clinical_considerations || []} patientView={patientView} /></section>
+      <section className="assessment-section"><h4>Supporting Evidence</h4><EvidenceList title="Show supporting evidence" items={report.supporting_evidence || []} patientView={patientView} /></section>
+      <section className="assessment-section"><h4>Missing Information and Uncertainties</h4><EvidenceList items={report.missing_information_and_uncertainties || []} patientView={patientView} /></section>
+      <section className="assessment-section"><h4>Suggested Clinical Review and Follow-up Questions</h4><EvidenceList items={[...(report.suggested_clinical_review || []), ...(report.follow_up_questions || [])]} patientView={patientView} /></section>
+      <section className="assessment-section"><h4>Overall Assessment</h4><p>{report.overall_assessment || 'Not available.'}</p></section>
+      <section className="assessment-section"><h4>AI Limitations and Clinical Disclaimer</h4><p>{report.limitations_and_disclaimer || 'AI-assisted decision support only; not a diagnosis. Qualified clinical review is required.'}</p></section>
     </div>
   );
 }
@@ -2183,6 +2434,8 @@ function CasesPage() {
 
 function CaseDetailPage() {
   const { id } = useParams();
+  const { session } = useAuth();
+  const patientView = normalizeRole(session.role) === 'patient';
   const [caseEntry, setCaseEntry] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
@@ -2210,8 +2463,7 @@ function CaseDetailPage() {
         </div>
         {caseEntry.status === 'failed' && caseEntry.failure_reason && <div className="notice error">{caseEntry.failure_reason}</div>}
         {caseEntry.workflow_status && <div className="analysis-box"><h4>Agent execution status</h4><div className="detail-list">{Object.entries(caseEntry.workflow_status).map(([agent, status]) => <div key={agent}><span>{agent.replaceAll('_', ' ')}</span><strong>{status}</strong></div>)}</div></div>}
-        <div className="analysis-box"><h4>Symptoms and extracted report findings</h4><pre>{JSON.stringify({ symptoms: caseEntry.symptoms, report_findings: caseEntry.report_findings }, null, 2)}</pre></div>
-        <div className="analysis-box"><h4>Image output and retrieved knowledge</h4><pre>{JSON.stringify({ image_findings: caseEntry.image_findings, rag_context: caseEntry.rag_context, supporting_evidence: caseEntry.supporting_evidence, uncertainties: caseEntry.uncertainties, next_steps: caseEntry.recommended_next_steps }, null, 2)}</pre></div>
+        <div className="analysis-box"><ClinicalAssessmentReportView caseRecord={caseEntry} patientView={patientView} /></div>
         <p className="soft-note">AI-assisted decision support only. These results are not a confirmed diagnosis and require qualified clinical review.</p>
       </section>
     </div>
@@ -2326,9 +2578,7 @@ function AIAnalysisPage() {
           <div className="panel-head"><h3>Workflow output</h3></div>
           {result ? (
             <div className="analysis-box">
-              <h4>AI-assisted clinical decision support</h4>
-              <p className="soft-note">This information is AI-assisted decision support and is not a definitive medical diagnosis.</p>
-              <pre>{JSON.stringify(result, null, 2)}</pre>
+              <ClinicalAssessmentReportView caseRecord={result} patientView={role === 'patient'} />
               {role === 'doctor' && result.case_id && <form className="form-stack" onSubmit={async (event) => { event.preventDefault(); try { await createConsultation(form.patient_id, { symptoms: form.symptoms, ...notes, case_id: result.case_id }); setNotes({ clinical_notes: '', recommendations: '', follow_up_date: '' }); } catch (err) { setError(err.message || 'Unable to save consultation.'); } }}>
                 <h4>Save doctor review</h4>
                 <label><span>Clinical notes</span><textarea rows={3} value={notes.clinical_notes} onChange={(e) => setNotes({ ...notes, clinical_notes: e.target.value })} required /></label>
@@ -2349,17 +2599,28 @@ function AIAnalysisPage() {
 function KnowledgePage() {
   const [query, setQuery] = React.useState('');
   const [results, setResults] = React.useState([]);
+  const [answer, setAnswer] = React.useState('');
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
 
   async function handleSearch(e) {
     e.preventDefault();
+    const normalizedQuery = query.trim();
+    if (normalizedQuery.length < 3) {
+      setError('Enter at least 3 characters for a knowledge search.');
+      setResults([]);
+      setAnswer('');
+      return;
+    }
     setLoading(true);
     setError('');
+    setResults([]);
+    setAnswer('');
 
     try {
-      const response = await searchKnowledge(query, 5);
-      setResults(response.results || response.documents || []);
+      const response = await searchKnowledge(normalizedQuery, 5);
+      setResults(response.knowledge || response.results || response.documents || []);
+      setAnswer(response.answer || '');
     } catch (err) {
       setError(err.message || 'Unable to retrieve knowledge at this time.');
     } finally {
@@ -2378,7 +2639,8 @@ function KnowledgePage() {
           </button>
         </form>
 
-        {error && <div className="notice error">{error}</div>}
+        {error && <div className={`notice ${results.length ? 'info' : 'error'}`}>{error}</div>}
+        {answer && <div className="notice info">{answer}</div>}
 
         {results.length ? (
           <div className="list-stack recommendation-list">

@@ -7,7 +7,7 @@ create extension if not exists pgcrypto;
 -- This is an additive baseline schema. Never drop production tables from a
 -- deployment script; apply changes through reviewed migrations instead.
 
-create table public.profiles (
+create table if not exists public.profiles (
     id uuid primary key references auth.users(id) on delete cascade,
     full_name text,
     email text,
@@ -18,7 +18,7 @@ create table public.profiles (
     updated_at timestamptz not null default now()
 );
 
-create table public.patients (
+create table if not exists public.patients (
     id uuid primary key default gen_random_uuid(),
     profile_id uuid not null unique references public.profiles(id) on delete cascade,
     date_of_birth date,
@@ -32,7 +32,7 @@ create table public.patients (
     updated_at timestamptz not null default now()
 );
 
-create table public.doctors (
+create table if not exists public.doctors (
     id uuid primary key default gen_random_uuid(),
     profile_id uuid not null unique references public.profiles(id) on delete cascade,
     specialization text not null,
@@ -49,7 +49,7 @@ create table public.doctors (
     updated_at timestamptz not null default now()
 );
 
-create table public.appointments (
+create table if not exists public.appointments (
     id uuid primary key default gen_random_uuid(),
     patient_id uuid not null references public.patients(id) on delete cascade,
     doctor_id uuid not null references public.doctors(id) on delete cascade,
@@ -63,7 +63,7 @@ create table public.appointments (
     updated_at timestamptz not null default now()
 );
 
-create table public.medical_reports (
+create table if not exists public.medical_reports (
     id uuid primary key default gen_random_uuid(),
     patient_id uuid not null references public.patients(id) on delete cascade,
     file_name text not null,
@@ -77,7 +77,7 @@ create table public.medical_reports (
     analyzed_at timestamptz
 );
 
-create table public.medical_images (
+create table if not exists public.medical_images (
     id uuid primary key default gen_random_uuid(),
     patient_id uuid not null references public.patients(id) on delete cascade,
     file_name text not null,
@@ -95,7 +95,7 @@ create table public.medical_images (
     analyzed_at timestamptz
 );
 
-create table public.cases (
+create table if not exists public.cases (
     id uuid primary key default gen_random_uuid(),
     patient_id uuid not null references public.patients(id) on delete cascade,
     symptoms jsonb,
@@ -109,16 +109,17 @@ create table public.cases (
     risk_indicators jsonb,
     recommended_next_steps jsonb,
     clinical_summary text,
+    clinical_report jsonb,
     failure_reason text,
     workflow_status jsonb not null default '{}'::jsonb,
     urgency_level text check (urgency_level in ('low','moderate','high','emergency')),
     status text not null default 'open'
-        check (status in ('open','processing','reviewed','closed','failed')),
+        check (status in ('open','processing','partial','reviewed','closed','failed')),
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
 
-create table public.agent_logs (
+create table if not exists public.agent_logs (
     id uuid primary key default gen_random_uuid(),
     case_id uuid references public.cases(id) on delete cascade,
     agent_name text not null,
@@ -155,14 +156,29 @@ alter table public.analysis_jobs enable row level security;
 revoke all on public.analysis_jobs from anon, authenticated;
 grant all on public.analysis_jobs to service_role;
 
-create index idx_patients_profile_id on public.patients(profile_id);
-create index idx_doctors_specialization on public.doctors(specialization);
-create index idx_appointments_patient on public.appointments(patient_id);
-create index idx_appointments_doctor on public.appointments(doctor_id);
-create index idx_reports_patient on public.medical_reports(patient_id);
-create index idx_images_patient on public.medical_images(patient_id);
-create index idx_cases_patient on public.cases(patient_id);
-create index idx_logs_case on public.agent_logs(case_id);
+create index if not exists idx_patients_profile_id
+    on public.patients(profile_id);
+
+create index if not exists idx_doctors_specialization
+    on public.doctors(specialization);
+
+create index if not exists idx_appointments_patient
+    on public.appointments(patient_id);
+
+create index if not exists idx_appointments_doctor
+    on public.appointments(doctor_id);
+
+create index if not exists idx_reports_patient
+    on public.medical_reports(patient_id);
+
+create index if not exists idx_images_patient
+    on public.medical_images(patient_id);
+
+create index if not exists idx_cases_patient
+    on public.cases(patient_id);
+
+create index if not exists idx_logs_case
+    on public.agent_logs(case_id);
 
 create or replace function public.handle_new_user()
 returns trigger
@@ -197,14 +213,19 @@ begin
 end;
 $$;
 
+drop trigger if exists update_profiles_updated_at on public.profiles;
 create trigger update_profiles_updated_at before update on public.profiles
 for each row execute function public.update_updated_at();
+drop trigger if exists update_patients_updated_at on public.patients;
 create trigger update_patients_updated_at before update on public.patients
 for each row execute function public.update_updated_at();
+drop trigger if exists update_doctors_updated_at on public.doctors;
 create trigger update_doctors_updated_at before update on public.doctors
 for each row execute function public.update_updated_at();
+drop trigger if exists update_appointments_updated_at on public.appointments;
 create trigger update_appointments_updated_at before update on public.appointments
 for each row execute function public.update_updated_at();
+drop trigger if exists update_cases_updated_at on public.cases;
 create trigger update_cases_updated_at before update on public.cases
 for each row execute function public.update_updated_at();
 
@@ -217,61 +238,75 @@ alter table public.medical_images enable row level security;
 alter table public.cases enable row level security;
 alter table public.agent_logs enable row level security;
 
+drop policy if exists "own profile select" on public.profiles;
 create policy "own profile select" on public.profiles
 for select to authenticated using (id = auth.uid());
 
+drop policy if exists "own profile update" on public.profiles;
 create policy "own profile update" on public.profiles
 for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
 
+drop policy if exists "own patient select" on public.patients;
 create policy "own patient select" on public.patients
 for select to authenticated using (profile_id = auth.uid());
 
+drop policy if exists "own patient insert" on public.patients;
 create policy "own patient insert" on public.patients
 for insert to authenticated with check (profile_id = auth.uid());
 
+drop policy if exists "own patient update" on public.patients;
 create policy "own patient update" on public.patients
 for update to authenticated using (profile_id = auth.uid())
 with check (profile_id = auth.uid());
 
+drop policy if exists "own appointments select" on public.appointments;
 create policy "own appointments select" on public.appointments
 for select to authenticated using (
   patient_id in (select id from public.patients where profile_id = auth.uid())
 );
 
+drop policy if exists "own appointments insert" on public.appointments;
 create policy "own appointments insert" on public.appointments
 for insert to authenticated with check (
   patient_id in (select id from public.patients where profile_id = auth.uid())
 );
 
+drop policy if exists "own reports select" on public.medical_reports;
 create policy "own reports select" on public.medical_reports
 for select to authenticated using (
   patient_id in (select id from public.patients where profile_id = auth.uid())
 );
 
+drop policy if exists "own reports insert" on public.medical_reports;
 create policy "own reports insert" on public.medical_reports
 for insert to authenticated with check (
   patient_id in (select id from public.patients where profile_id = auth.uid())
 );
 
+drop policy if exists "own images select" on public.medical_images;
 create policy "own images select" on public.medical_images
 for select to authenticated using (
   patient_id in (select id from public.patients where profile_id = auth.uid())
 );
 
+drop policy if exists "own images insert" on public.medical_images;
 create policy "own images insert" on public.medical_images
 for insert to authenticated with check (
   patient_id in (select id from public.patients where profile_id = auth.uid())
 );
 
+drop policy if exists "own cases select" on public.cases;
 create policy "own cases select" on public.cases
 for select to authenticated using (
   patient_id in (select id from public.patients where profile_id = auth.uid())
 );
 
+drop policy if exists "own cases insert" on public.cases;
 create policy "own cases insert" on public.cases
 for insert to authenticated with check (
   patient_id in (select id from public.patients where profile_id = auth.uid())
 );
 
+drop policy if exists "agent logs hidden from patients" on public.agent_logs;
 create policy "agent logs hidden from patients" on public.agent_logs
 for select to authenticated using (false);

@@ -325,6 +325,22 @@ select:focus {
   box-shadow: 0 12px 25px rgba(18, 38, 63, 0.2);
 }
 
+.btn-accept {
+  background: var(--green);
+  color: white;
+}
+
+.btn-danger {
+  background: var(--alert);
+  color: white;
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+  transform: none;
+}
+
 .btn-secondary {
   border-color: var(--border);
   background: rgba(255, 255, 255, 0.82);
@@ -375,6 +391,14 @@ select:focus {
 
 .list-row strong { display: block; }
 .list-row small { color: var(--muted); }
+
+.appointment-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 
 .admin-doctor-row > div:first-child {
   min-width: 0;
@@ -1066,6 +1090,7 @@ select:focus {
     align-items: start;
   }
   .landing-nav { gap: 12px; }
+  .appointment-actions { width: 100%; justify-content: flex-start; }
   .nav-item { padding: 10px 12px; }
   .content-panel { padding: 16px 12px 28px; }
   .auth-card { padding: 20px; }
@@ -1087,4 +1112,32 @@ select:focus {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+.report-analysis { display: grid; gap: 1rem; }
+.analysis-section { display: grid; gap: .55rem; }
+.analysis-section h4 { margin: 0; color: var(--ink-strong, #102a4c); }
+.clinical-summary, .patient-explanation { margin: 0; line-height: 1.65; }
+.clinical-disclaimer { margin: 0; color: var(--muted, #62738a); font-size: .88rem; }
+.table-scroll { overflow-x: auto; }
+.laboratory-table { min-width: 680px; }
+.result-tag { display: inline-flex; border-radius: 999px; padding: .2rem .55rem; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+.result-high, .result-low { background: #fff0e8; color: #a83e16; }
+.result-within_reported_range { background: #e8f7ef; color: #1f7545; }
+.result-unknown { background: #eef2f7; color: #5c6b7d; }
+.evidence-details { border: 1px solid var(--line, #dbe3ee); border-radius: .7rem; padding: .7rem .85rem; background: rgba(255,255,255,.55); }
+.evidence-details summary { cursor: pointer; color: var(--ink-strong, #102a4c); font-weight: 700; }
+.evidence-list { display: grid; gap: .55rem; margin: .75rem 0 0; padding-left: 1.2rem; }
+.evidence-list li { line-height: 1.5; }
+.evidence-list small { display: block; color: var(--muted, #62738a); margin-top: .15rem; }
+.report-list-item { align-items: start; }
+.patient-report-analysis .analysis-section h4 { font-size: .98rem; }
+.clinical-assessment-report { display: grid; gap: 1rem; }
+.assessment-section { display: grid; gap: .55rem; border-top: 1px solid var(--line, #dbe3ee); padding-top: .85rem; }
+.assessment-section h3, .assessment-section h4 { margin: 0; color: var(--ink-strong, #102a4c); }
+.assessment-section p { margin: 0; line-height: 1.6; }
+
+@media (max-width: 760px) {
+  .laboratory-table { min-width: 620px; }
+  .report-list-item .report-analysis { width: 100%; }
 }

@@ -54,7 +54,9 @@ create or replace function public.claim_analysis_job()
 returns setof public.analysis_jobs
 language plpgsql security definer set search_path = public
 as $$
-declare claimed public.analysis_jobs;
+declare
+    claimed public.analysis_jobs;
+    ignored integer;
 begin
     with expired as (
         update public.analysis_jobs
@@ -84,7 +86,7 @@ begin
       from expired e
      where e.job_type = 'orchestrator' and e.status = 'failed' and c.id = e.target_id
     )
-    select 1;
+    select 1 into ignored;
 
     select * into claimed
       from public.analysis_jobs
