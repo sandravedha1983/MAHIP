@@ -1,4 +1,5 @@
 import logging
+import gc
 from io import BytesIO
 import tempfile
 from pathlib import Path
@@ -13,6 +14,7 @@ from app.services.storage import StorageError, upload_file, download_file, delet
 from app.agents.image_agent import analyze_image
 from app.core.security import CurrentUser, get_current_user, require_patient_access, get_approved_doctor_id
 from app.services.analysis_jobs import enqueue_analysis_job
+from app.services.memory import log_memory
 
 settings = get_settings()
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -124,7 +126,9 @@ async def upload_image(
 
 def _analyze_image_task(image_id: str) -> bool:
     temp_path = None
+    image_bytes = None
     try:
+        log_memory("before_image_task")
         supabase.table("medical_images").update({"analysis_status": "processing"}).eq("id", image_id).execute()
         image_record = supabase.table("medical_images").select("*").eq("id", image_id).maybe_single().execute().data
         if not image_record:
@@ -132,14 +136,23 @@ def _analyze_image_task(image_id: str) -> bool:
         storage_path = image_record.get("file_url")
         if not storage_path:
             raise ValueError("The stored image path is missing.")
+        log_memory("before_image_download")
         image_bytes = download_file(settings.images_bucket, storage_path)
+        log_memory("after_image_download")
         suffix = Path(image_record.get("file_name") or "xray.jpg").suffix or ".jpg"
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
             temp_file.write(image_bytes)
             temp_path = temp_file.name
+        del image_bytes
+        image_bytes = None
+        gc.collect()
 
+        log_memory("before_image_inference")
         analysis = analyze_image(temp_path)
+        log_memory("after_image_inference")
         prediction = analysis.get("prediction")
+        if analysis.get("model_status") == "failed" or prediction is None:
+            raise ValueError("Image inference did not produce a valid model result.")
         update_data = {
             "analysis_status": "completed",
             "analysis_result": analysis,
@@ -150,6 +163,14 @@ def _analyze_image_task(image_id: str) -> bool:
         }
         supabase.table("medical_images").update(update_data).eq("id", image_id).execute()
         return True
+    except (MemoryError, RuntimeError) as exc:
+        if isinstance(exc, MemoryError) or "out of memory" in str(exc).lower():
+            _mark_image_failed(image_id, "Image analysis exceeded the worker memory limit and can be retried.")
+            logger.error("X-ray analysis exceeded available memory (%s).", type(exc).__name__)
+            return False
+        _mark_image_failed(image_id, "Image analysis failed.")
+        logger.error("X-ray analysis failed (%s).", type(exc).__name__)
+        return False
     except ValueError as exc:
         _mark_image_failed(image_id, str(exc))
         return False
@@ -165,8 +186,11 @@ def _analyze_image_task(image_id: str) -> bool:
         logger.error("X-ray analysis failed (%s).", type(exc).__name__)
         return False
     finally:
+        image_bytes = None
         if temp_path:
             Path(temp_path).unlink(missing_ok=True)
+        gc.collect()
+        log_memory("after_image_task")
 
 
 def _mark_image_failed(image_id: str, message: str) -> None:

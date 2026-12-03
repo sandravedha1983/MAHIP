@@ -1,15 +1,21 @@
 """Standalone Render worker for durable Supabase-backed analysis jobs."""
 
 import logging
+import gc
 import os
 import signal
 import time
 
 from app.db.supabase import supabase
 from app.services.analysis_jobs import finish_analysis_job, update_job_progress
+from app.services.memory import log_memory
 
 logger = logging.getLogger("mahip.worker")
 POLL_SECONDS = max(1.0, float(os.getenv("ANALYSIS_WORKER_POLL_SECONDS", "2")))
+# The worker is deliberately a single sequential process on the initial Render
+# deployment. This prevents concurrent model/image allocations from exceeding
+# the service's 512 MiB limit.
+WORKER_CONCURRENCY = 1
 _running = True
 
 
@@ -37,6 +43,7 @@ def _mark_target_retrying(job: dict) -> None:
 
 def execute_job(job: dict) -> bool:
     update_job_progress(job["id"], "running_" + job["job_type"])
+    log_memory("before_" + job["job_type"] + "_generation")
     if job["job_type"] == "report":
         from app.api.reports import _analyze_report_task
         return bool(_analyze_report_task(job["target_id"]))
@@ -52,14 +59,33 @@ def execute_job(job: dict) -> bool:
 
 
 def process_once() -> bool:
+    log_memory("before_claim")
     job = claim_job()
     if not job:
         return False
+    log_memory("after_claim")
     try:
         succeeded = execute_job(job)
+        log_memory("after_job_execution")
         finished = finish_analysis_job(job["id"], succeeded, None if succeeded else "Analysis failed; see the protected result record.")
         if finished and finished.get("status") == "queued":
             _mark_target_retrying(job)
+        return True
+    except (MemoryError, RuntimeError) as exc:
+        if isinstance(exc, MemoryError) or "out of memory" in str(exc).lower():
+            logger.error("Analysis worker exceeded available memory (%s).", type(exc).__name__)
+            try:
+                finished = finish_analysis_job(job["id"], False, "Worker memory limit exceeded; retry scheduled when attempts remain.")
+                if finished and finished.get("status") == "queued":
+                    _mark_target_retrying(job)
+            except Exception as finish_exc:
+                logger.error("Unable to persist worker memory failure (%s).", type(finish_exc).__name__)
+            return True
+        logger.error("Analysis worker job failed (%s).", type(exc).__name__)
+        try:
+            finish_analysis_job(job["id"], False, "Worker execution failed; retry scheduled when attempts remain.")
+        except Exception as finish_exc:
+            logger.error("Unable to persist worker failure state (%s).", type(finish_exc).__name__)
         return True
     except Exception as exc:
         logger.error("Analysis worker job failed (%s).", type(exc).__name__)
@@ -70,12 +96,15 @@ def process_once() -> bool:
         except Exception as finish_exc:
             logger.error("Unable to persist worker failure state (%s).", type(finish_exc).__name__)
         return True
+    finally:
+        gc.collect()
+        log_memory("after_job_cleanup")
 
 
 def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    logger.info("MAHIP analysis worker started.")
+    logger.info("MAHIP analysis worker started with concurrency=%s.", WORKER_CONCURRENCY)
     while _running:
         if not process_once():
             time.sleep(POLL_SECONDS)
